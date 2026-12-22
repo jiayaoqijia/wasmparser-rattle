@@ -9,3 +9,10 @@ check = record {
     loop-fuel = λ s. spec.run s.fuel-iterator s.xs.now s.tys.now s.indices.now s.locals.now s.results.now s.pos s.s ≡
         spec.check s.xs.now s.tys.now s.indices.now s.locals.now s.results.now s.start;
 }
+abbrev pub extended_check : ask.extended_check-given
+extended_check = record {
+    loop-fuel = λ s. spec.extended_run s.fuel-iterator s.xs.now s.tys.now s.indices.now s.locals.now s.results.now
+        s.mem.now s.globals.now s.count s.pos s.s ≡
+        spec.extended_check s.xs.now s.tys.now s.indices.now s.locals.now s.results.now
+        s.mem.now s.globals.now s.count s.start;
+}

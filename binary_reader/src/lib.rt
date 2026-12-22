@@ -125,6 +125,16 @@ impl<'a> BinaryReader<'a> {
         Some((op, imm))
     }
 
+    /// Return core_ops fields and advance to the next instruction.
+    pub fn read_core_operator(&mut self) -> Option<(u16, u64, u32, u32)>
+        ensures exact { (result, self.new) ≡ specs.core_instruction self.old }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (op, imm, a, b, end) = core_ops::read(self.buf, self.pos)?;
+        self.pos = end;
+        Some((op, imm, a, b))
+    }
+
     pub fn read_memory(&mut self) -> Option<Memory>
         ensures exact { (result, self.new) ≡ specs.limits self.old }
         ensures atomic { result ≡ None → self.new ≡ self.old }

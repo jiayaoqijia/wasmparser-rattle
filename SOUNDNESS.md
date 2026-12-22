@@ -80,6 +80,29 @@ compiler, standard library contracts and the target's execution assumptions. See
     stack routines assume the caller supplies the relevant tables and well-formed type bytes. Their
     functional contracts still describe results on arbitrary inputs.
 
+16. [Memory instruction decoding](core_ops/specs/Lib.antt) distinguishes offsets, target indices,
+    alignment exponents, and the 0xfc subopcode and its arguments. The raw reader supports the pinned
+    Rust reader's enabled memory and array flags. Bit 4 denotes ordering and is invalid for plain scalar
+    operations. Bit 5 selects an array, bit 6 a memory. They cannot be combined. The array tag is retained
+    in the alignment field. Memory validation rejects it because the tagged value exceeds every scalar
+    maximum alignment. Successful reads advance within bounds. The borrowed cursor commits only on success.
+17. [Stack effects](core_effects/specs/Lib.antt) check the selected memory's address type, alignment
+    and offset width. Loads consume an address and push the value type. Stores consume the value and then
+    the address. memory.copy requires a length of the narrower address type. memory.init uses two i32
+    operands above its destination address. The extended body checker uses the existing scalar transitions
+    for all other supported instructions. Neither checker reads or writes actual linear memory.
+18. [Storage declarations](storage/specs/Lib.antt) check address widths, default page limits, shared
+    maxima, scalar global types and constant expressions. Initializers refer only to earlier immutable
+    globals. Each iteration advances or rejects the expression. The segment reader checks its memory and
+    typed offset and bounds the byte range within the section. [Section loops](storage_sections/specs/Lib.antt)
+    append definitions after imported entries and check the final count and byte cursor.
+19. [Mixed external declarations](core_externals/specs/Lib.antt) resolve each index space separately.
+    The one-unit charge for a global or memory is proved for arbitrary input costs. Function costs use the
+    earlier two-plus-arity rule. Export names are checked across kinds. [The core checker](core_validation/specs/Lib.antt)
+    combines the module parser, declaration tables, effective-size accounting and extended body checker.
+    A missing data count acts as zero for memory.init and data.drop. The module parser separately checks
+    the declared count if present, including at end of input.
+
 ## What the proofs do not establish
 
 The specifications describe this implementation's supported subset. No theorem connects those definitions to
@@ -102,5 +125,12 @@ Other cases vary call signatures, the condition and operand types of selects, lo
 blocks, unreachable code and local counts. The operator comparison covers the supported instruction
 encodings. In particular, multi-type select immediates can be parsed by Rust before validation rejects
 them. The scalar reader rejects those forms immediately. It checks no control context on its own.
+
+The [storage and instruction oracle](tests/oracle/src/resources.rs) uses the pinned crate's
+BinaryReader, OperatorsReader and Validator. The dependency disables the optional features API.
+In this configuration the raw reader enables proposal flags even where the default validator rejects
+the corresponding semantics. The comparisons distinguish the tagged raw array target from the supported
+memory-only checks. They also record two intentional raw typed-select exclusions. Tests cover mixed-width
+bulk operations and both sides of the cumulative type charge boundary for globals and memories.
 
 No general equivalence under arbitrary rechunking, runtime bound, allocation guarantee or independent audit is claimed.

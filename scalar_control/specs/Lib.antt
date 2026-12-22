@@ -10,6 +10,8 @@ from Rattle.core.specs.Traits.Cmp use list_eq
 use Rattle.scalar_ops.specs as op
 use Rattle.scalar_stack.specs as stack
 use Rattle.scalar_tables.specs as table
+use Rattle.core_ops.specs as ops
+use Rattle.core_effects.specs as effects
 
 -- Each frame owns the values below the block height. Inner operations
 -- can inspect only their own stack, including when a parent is unreachable.
@@ -132,5 +134,44 @@ validate xs tys indices k =
       | Some ty ↦ elim (table.locals xs ty.0) [
           | None ↦ false
           | Some r ↦ check xs tys indices r.0 ty.1 r.1
+        ]
+    ]
+
+abbrev pub extended_step : table.Sigs → Bytes → Bytes → Bytes → Bytes → effects.Globals →
+                           ℕ → State → ops.Instruction → Option State
+extended_step tys indices locals results mem globals count s p =
+    cond (eqb p.0 35 || eqb p.0 36 || (leb 40 p.0 && leb p.0 64) || leb 256 p.0)
+      (elim (effects.effect s.1.0 s.1.1 mem globals count p) [
+        | None ↦ None
+        | Some out ↦ Some (s.0, (out, s.1.1))
+      ]) (step tys indices locals results s p.0 p.1)
+
+abbrev pub extended_run : Bytes → Bytes → table.Sigs → Bytes → Bytes → Bytes →
+                          Bytes → effects.Globals → ℕ → ℕ → State → Bool
+extended_run [] _ _ _ _ _ _ _ _ _ _ = false
+extended_run (_ ∷ fs) xs tys indices locals results mem globals count pos s =
+    elim (ops.read xs pos) [
+      | None ↦ false
+      | Some p ↦
+        cond (eqb p.0 11 && eqb (length s.0) 0)
+            (eqb p.4 (length xs) && stack.finish s.1.0 s.1.1 results)
+        (elim (extended_step tys indices locals results mem globals count s p) [
+           | None ↦ false
+           | Some next ↦ extended_run fs xs tys indices locals results mem globals count p.4 next
+        ])
+    ]
+
+abbrev pub extended_check : Bytes → table.Sigs → Bytes → Bytes → Bytes →
+                            Bytes → effects.Globals → ℕ → ℕ → Bool
+extended_check xs tys indices locals results mem globals count pos =
+    extended_run xs xs tys indices locals results mem globals count pos ([], ([], false))
+
+abbrev pub validate_core : Bytes → table.Sigs → Bytes → ℕ → Bytes → effects.Globals → ℕ → Bool
+validate_core xs tys indices k mem globals count =
+    leb (length xs) 7654321 && elim (lookup tys indices k) [
+      | None ↦ false
+      | Some ty ↦ elim (table.locals xs ty.0) [
+          | None ↦ false
+          | Some r ↦ extended_check xs tys indices r.0 ty.1 mem globals count r.1
         ]
     ]

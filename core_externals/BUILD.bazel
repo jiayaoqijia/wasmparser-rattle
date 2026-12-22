@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "core_externals",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//wasm_binary",
+        "//names",
+        "//section_reader",
+        "//storage",
+        "//scalar_tables",
+        "//type_budget",
+        "//declarations",
+    ],
+)

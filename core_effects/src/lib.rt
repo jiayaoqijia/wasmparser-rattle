@@ -1,0 +1,107 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Stack = Vec<u8>;
+type Op = core_ops::Instruction;
+
+/// Retrieve an immutable or mutable global. A write needs a mutable global.
+pub fn global(xs: Vec<u8>, dead: bool, globals: &[(u8, bool)], k: usize, write: bool) -> Option<Vec<u8>>
+    ensures { result ≡ specs.global xs dead globals.now k write }
+{
+    if k >= globals.len() { return None; }
+    let (ty, mutable) = globals[k];
+    if write {
+        if !mutable { return None; }
+        return scalar_stack::remove(xs, dead, ty);
+    }
+    let mut out = xs;
+    out.push(ty);
+    Some(out)
+}
+
+fn address(mem: &[u8], k: u32) -> Option<u8>
+    ensures exact { result ≡ specs.address mem.now k }
+    ensures domain { (t : _) → result ≡ Some t → (t ≡ 127) ⊎ (t ≡ 126) }
+{
+    if k as usize >= mem.len() { return None; }
+    let ty = mem[k as usize];
+    if ty != 127 && ty != 126 { return None; }
+    Some(ty)
+}
+
+fn access(xs: Stack, dead: bool, mem: &[u8], op: Op) -> Option<Stack>
+    ensures { result ≡ specs.access xs dead mem.now op }
+{
+    let addr = address(mem, op.3)?;
+    let (ty, alignment) = core_ops::access(op.0)?;
+    if op.2 > alignment || (addr == 127 && op.1 > 4294967295) { return None; }
+    if op.0 >= 54 {
+        let args = scalar_stack::remove(xs, dead, ty)?;
+        return scalar_stack::remove(args, dead, addr);
+    }
+    let mut out = scalar_stack::remove(xs, dead, addr)?;
+    out.push(ty);
+    Some(out)
+}
+
+fn resize(xs: Stack, dead: bool, mem: &[u8], k: u32, grow: bool) -> Option<Stack>
+    ensures { result ≡ specs.resize xs dead mem.now k grow }
+{
+    let addr = address(mem, k)?;
+    let mut out = if grow { scalar_stack::remove(xs, dead, addr)? } else { xs };
+    out.push(addr);
+    Some(out)
+}
+
+fn triple(xs: Stack, dead: bool, dst: u8, src: u8, len: u8) -> Option<Stack>
+    ensures { result ≡ specs.triple xs dead dst src len }
+{
+    let args = scalar_stack::remove(xs, dead, len)?;
+    let base = scalar_stack::remove(args, dead, src)?;
+    scalar_stack::remove(base, dead, dst)
+}
+
+fn bulk(xs: Stack, dead: bool, mem: &[u8], count: u32, op: Op) -> Option<Stack>
+    ensures { result ≡ specs.bulk xs dead mem.now count op }
+{
+    if op.0 == 264 || op.0 == 265 {
+        if op.2 >= count { return None; }
+        if op.0 == 265 { return Some(xs); }
+        let dst = address(mem, op.3)?;
+        return triple(xs, dead, dst, 127, 127);
+    }
+    let dst = address(mem, op.2)?;
+    if op.0 == 267 { return triple(xs, dead, dst, 127, dst); }
+    if op.0 != 266 { return None; }
+    let src = address(mem, op.3)?;
+    let len = if src == 127 { 127 } else { dst };
+    triple(xs, dead, dst, src, len)
+}
+
+fn saturating(xs: Stack, dead: bool, op: u16) -> Option<Stack>
+    ensures { result ≡ specs.saturating xs dead op }
+{
+    let arg = if op <= 257 || op == 260 || op == 261 { 125 } else { 124 };
+    let mut out = scalar_stack::remove(xs, dead, arg)?;
+    out.push(if op <= 259 { 127 } else { 126 });
+    Some(out)
+}
+
+/// Check a decoded global, memory or saturating conversion operation.
+/// Memories are indexed by their address type bytes. Pass zero as the
+/// segment count in the absence of a data count section.
+pub fn effect(xs: Vec<u8>, dead: bool, mem: &[u8], globals: &[(u8, bool)],
+              count: u32, op: core_ops::Instruction) -> Option<Vec<u8>>
+    ensures { result ≡ specs.effect xs dead mem.now globals.now count op }
+{
+    if op.0 == 35 || op.0 == 36 {
+        return global(xs, dead, globals, op.1 as usize, op.0 == 36);
+    }
+    if op.0 >= 40 && op.0 <= 62 { return access(xs, dead, mem, op); }
+    if op.0 == 63 || op.0 == 64 { return resize(xs, dead, mem, op.2, op.0 == 64); }
+    if op.0 < 256 { return None; }
+    if op.0 < 264 { return saturating(xs, dead, op.0); }
+    bulk(xs, dead, mem, count, op)
+}

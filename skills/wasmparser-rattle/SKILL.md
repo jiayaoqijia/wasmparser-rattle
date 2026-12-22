@@ -1,6 +1,6 @@
 ---
 name: wasmparser-rattle
-description: Use the local Rattle WebAssembly core-module reader for incremental section and code-body events, 32-bit and 64-bit LEB values, typed entries, selected operators and typed i32, i64, f32 and f64 validation.
+description: Use the local Rattle WebAssembly core-module reader for incremental section and code-body events, 32-bit and 64-bit LEB values, typed entries, selected operators and typed scalar validation, memories, globals and data.
 license: GPL-3.0-only
 ---
 
@@ -23,6 +23,10 @@ Add dependencies for the required targets only.
 | `//type_budget` | Account for the aggregate cost of every imported and exported function, starting at one. A total of 1,000,000 or more fails. |
 | `//control` | Validate a single structured i32 body against a table of parameter and result counts. |
 | `//module_validation` | Validate the extended function-only i32 profile. Check the supported section, operator and size limits first. |
+| `//core_validation` | Use validate for modules with scalar functions, globals, memories and data. It builds and checks its own context tables. |
+| `//core_ops`, `//core_effects` | Decode global and memory operands or apply their stack rules. Array targets are read and rejected by validation. |
+| `//storage`, `//storage_sections` | Check memory types, typed global initializers and active or passive data segments. |
+| `//core_externals` | Validate mixed imports or exports with a cumulative cost and separate index spaces. |
 | `//scalar_ops` | Decode scalar operators with u64 immediates. For block types 256 plus the index identifies an indexed signature. |
 | `//scalar_tables` | Preserve complete scalar signatures. Build imported function indices first, then append the defined functions. |
 | `//scalar_control`, `//scalar_stack` | Check a body against the tables and its function index. Stack type zero is reserved for polymorphism. |
@@ -36,8 +40,8 @@ accurate EOF flag. The parser holds counts and offsets internally and leaves the
 
 In proofs, use `Rattle.module_reader.specs.parse` for the module parser's state and event pair. Use the range
 clauses before slicing. The extended validator contract refers to `Rattle.module_validation.specs.validate`.
-The widest validator refers to `Rattle.scalar_validation.specs.validate`. It excludes memory operations,
-tables, globals, indirect calls, branch tables and references. Use BinaryReader's `read_scalar_operator`
-for the wider opcode set. It yields raw bits and preserves the cursor on failure.
+The widest validator refers to `Rattle.core_validation.specs.validate`. It excludes tables, indirect calls,
+branch tables, atomics, references and compact imports. Direct body checkers rely on previously validated
+context tables. Use BinaryReader's `read_core_operator` for the wider opcode set. It yields raw bits and preserves the cursor on failure.
 See [the example](../../example/src/main.rt) and run the documented Linux build and comparator whenever
 adding a production.

@@ -1,0 +1,120 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Global = (u8, bool);
+
+/// Check the default 64 KiB page policy and return the address type byte.
+/// The flags are the original memory flags, including the maximum bit.
+pub fn memory_type(flags: u8, initial: u64, maximum: Option<u64>) -> Option<u8>
+    ensures exact { result ≡ specs.memory_type flags initial maximum }
+    ensures index { (t : _) → result ≡ Some t → (t ≡ 126) ⊎ (t ≡ 127) }
+    ensures cap { result ≡ Some 127 → initial ≤ 65536 }
+    ensures wide_cap { result ≡ Some 126 → initial ≤ 2 ^ 48 }
+{
+    if flags >= 8 { return None; }
+    let limit = if flags < 4 { 65536u64 } else { 281474976710656u64 };
+    if initial > limit { return None; }
+    match maximum {
+        None => {
+            if flags != 0 && flags != 4 { return None; }
+        }
+        Some(n) => {
+            if flags % 2 == 0 || n < initial || n > limit { return None; }
+        }
+    }
+    Some(if flags < 4 { 127 } else { 126 })
+}
+
+/// Read and validate a memory declaration. The binary reader exposes the
+/// full raw limits separately, even when this profile would reject them.
+pub fn memory(xs: &[u8], i: usize) -> Option<(u8, usize)>
+    ensures exact { result ≡ specs.memory xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.1) × (p.1 ≤ length xs.now) }
+{
+    let (m, end) = binary_reader::memory(xs, i)?;
+    Some((memory_type(m.0, m.1, m.2)?, end))
+}
+
+/// Read a scalar global type with mutability. Shared globals are unsupported.
+pub fn global_type(xs: &[u8], i: usize) -> Option<(u8, bool, usize)>
+    ensures exact { result ≡ specs.global_type xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (p.2 ≡ i + 2) × (p.2 ≤ length xs.now) }
+{
+    if i >= xs.len() || xs.len() - i < 2 || !scalar_ops::scalar(xs[i]) || xs[i + 1] > 1 {
+        return None;
+    }
+    Some((xs[i], xs[i + 1] == 1, i + 2))
+}
+
+fn const_step(values: Vec<u8>, globals: &[Global], op: u8, imm: u64) -> Option<Vec<u8>>
+    ensures { result ≡ specs.const_step values globals.now op imm }
+{
+    if op == 35 {
+        let k = imm as usize;
+        if k >= globals.len() || globals[k].1 { return None; }
+        let mut out = values;
+        out.push(globals[k].0);
+        return Some(out);
+    }
+    if (op >= 65 && op <= 68) || (op >= 106 && op <= 108) || (op >= 124 && op <= 126) {
+        return scalar_stack::effect(values, false, &[], op, imm);
+    }
+    None
+}
+
+/// Validate a scalar constant expression against the preceding globals.
+/// Return the first unread byte after end. No initializer is evaluated.
+pub fn initializer(xs: &[u8], start: usize, globals: &[(u8, bool)], want: u8) -> Option<usize>
+    ensures exact { result ≡ specs.initializer xs.now start globals.now want }
+    ensures bounds { (e : _) → result ≡ Some e → (start < e) × (e ≤ length xs.now) }
+{
+    let mut pos = start;
+    let mut values: Vec<u8> = Vec::new();
+    for &fuel in xs {
+        let (byte, imm, end) = scalar_ops::read(xs, pos)?;
+        if byte == 11 {
+            if values.len() == 1 && values.as_slice()[0] == want { return Some(end); }
+            return None;
+        }
+        values = const_step(values, globals, byte, imm)?;
+        pos = end;
+    }
+    None
+}
+
+/// Return type, mutability and initializer range including the final end.
+pub fn global(xs: &[u8], i: usize, globals: &[(u8, bool)]) -> Option<(u8, bool, usize, usize)>
+    ensures exact { result ≡ specs.global xs.now i globals.now }
+    ensures bounds {
+        (p : _) → result ≡ Some p → (i < p.2) × (p.2 < p.3) × (p.3 ≤ length xs.now)
+    }
+{
+    let (ty, mutable, at) = global_type(xs, i)?;
+    Some((ty, mutable, at, initializer(xs, at, globals, ty)?))
+}
+
+/// Read a data segment. Return optional target memory, initializer start,
+/// first data byte and end of data. For passive segments the second field
+/// points at the length prefix. Memory entries are address type bytes.
+pub fn segment(xs: &[u8], i: usize, mem: &[u8], globals: &[(u8, bool)])
+    -> Option<(Option<u32>, usize, usize, usize)>
+    ensures exact { result ≡ specs.segment xs.now i mem.now globals.now }
+    ensures bounds {
+        (r : _) → result ≡ Some r →
+        (i < r.1) × (r.1 < r.2) × (r.2 ≤ r.3) × (r.3 ≤ length xs.now)
+    }
+{
+    let (flags, pos) = wasm_binary::number(xs, i, false)?;
+    if flags == 1 {
+        let (start, end) = wasm_binary::block(xs, pos)?;
+        return Some((None, pos, start, end));
+    }
+    if flags > 2 { return None; }
+    let (k, at) = if flags == 2 { wasm_binary::number(xs, pos, false)? } else { (0, pos) };
+    if k as usize >= mem.len() { return None; }
+    let payload = initializer(xs, at, globals, mem[k as usize])?;
+    let (start, end) = wasm_binary::block(xs, payload)?;
+    Some((Some(k), at, start, end))
+}

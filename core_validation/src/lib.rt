@@ -1,0 +1,90 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Ty = (Vec<u8>, Vec<u8>);
+type Context = (Vec<Ty>, core_externals::Imports, usize, u32);
+
+fn storage(ctx: Context, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.storage ctx id xs.now }
+{
+    let (tys, (funcs, mem, gs, cost), k, count) = ctx;
+    if id == 5 {
+        let next = storage_sections::memories(xs, mem)?;
+        return Some((tys, (funcs, next, gs, cost), k, count));
+    }
+    if id == 6 {
+        let next = storage_sections::globals(xs, gs)?;
+        return Some((tys, (funcs, mem, next, cost), k, count));
+    }
+    if id == 7 || id == 8 {
+        let sizes = scalar_tables::sizes(funcs.as_slice(), tys.as_slice())?;
+        let next = if id == 7 {
+            core_externals::exports(xs, sizes.as_slice(), mem.len(), gs.len(), cost)?
+        } else {
+            if !scalar_validation::start(sizes.as_slice(), xs) { return None; }
+            cost
+        };
+        return Some((tys, (funcs, mem, gs, next), k, count));
+    }
+    if id == 12 {
+        let (n, end) = wasm_binary::number(xs, 0, false)?;
+        if n > 100000 || end != xs.len() { return None; }
+        return Some((tys, (funcs, mem, gs, cost), k, n));
+    }
+    if id == 11 && storage_sections::segments(xs, mem.as_slice(), gs.as_slice()) {
+        return Some((tys, (funcs, mem, gs, cost), k, count));
+    }
+    None
+}
+
+fn section(ctx: Context, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.section ctx id xs.now }
+{
+    if id == 0 { return Some(ctx); }
+    if id == 1 { return Some((scalar_tables::types(xs)?, ctx.1, ctx.2, ctx.3)); }
+    if id == 2 {
+        let entries = core_externals::imports(xs, ctx.0.as_slice())?;
+        let first = entries.0.len();
+        return Some((ctx.0, entries, first, ctx.3));
+    }
+    if id == 3 {
+        let (funcs, mem, gs, cost) = ctx.1;
+        let all = scalar_tables::funcs(xs, ctx.0.len(), false, funcs)?;
+        return Some((ctx.0, (all, mem, gs, cost), ctx.2, ctx.3));
+    }
+    storage(ctx, id, xs)
+}
+
+fn consume(ctx: Context, kind: u8, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.consume ctx kind id xs.now }
+{
+    if kind == 2 || kind == 4 { return Some(ctx); }
+    if kind == 3 { return section(ctx, id, xs); }
+    if kind != 5 || ctx.2 >= ctx.1.0.len() { return None; }
+    if !scalar_control::validate_core(xs, ctx.0.as_slice(), ctx.1.0.as_slice(), ctx.2,
+            ctx.1.1.as_slice(), ctx.1.2.as_slice(), ctx.3) { return None; }
+    Some((ctx.0, ctx.1, ctx.2 + 1, ctx.3))
+}
+
+/// Check a complete module containing scalar functions, globals, memories
+/// and data segments. Unsupported sections and operators are rejected.
+pub fn validate(xs: &[u8]) -> bool
+    ensures { result ≡ specs.validate xs.now }
+{
+    let mut parser = module_reader::Parser::new();
+    let mut ctx = (Vec::new(), (Vec::new(), Vec::new(), Vec::new(), 1usize), 0usize, 0u32);
+    let mut rest = xs;
+    for &fuel in xs {
+        let c = parser.parse(rest, true);
+        if c.0 == 6 { return ctx.2 == ctx.1.0.len() && rest.is_empty(); }
+        let body = rest.split_at(c.2).1.split_at(c.3 - c.2).0;
+        ctx = match consume(ctx, c.0, c.1, body) {
+            None => return false,
+            Some(next) => next,
+        };
+        rest = rest.split_at(c.3).1;
+    }
+    false
+}

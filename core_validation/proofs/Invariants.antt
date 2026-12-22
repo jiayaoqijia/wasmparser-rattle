@@ -1,0 +1,10 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.core_validation.crate.given {𝓁} as ask
+use Rattle.core_validation.specs as spec
+abbrev pub validate : ask.validate-given
+validate = record {
+    loop-fuel = λ s. spec.run s.fuel-iterator s.rest.now s.parser s.ctx ≡ spec.validate s.xs.now;
+}

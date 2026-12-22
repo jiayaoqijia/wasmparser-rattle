@@ -7,7 +7,7 @@ type Sig = (usize, usize);
 type Ty = (Vec<u8>, Vec<u8>);
 type Context = (Vec<Ty>, Vec<usize>, usize, usize);
 
-fn start(funcs: &[Sig], xs: &[u8]) -> bool
+pub fn start(funcs: &[Sig], xs: &[u8]) -> bool
     ensures { result ≡ specs.start funcs.now xs.now }
 {
     let (n, end) = match wasm_binary::number(xs, 0, false) {

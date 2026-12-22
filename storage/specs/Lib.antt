@@ -1,0 +1,100 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+
+use Rattle.binary_reader.specs as reader
+use Rattle.wasm_binary.specs as wire
+use Rattle.scalar_ops.specs as op
+use Rattle.scalar_stack.specs as stack
+
+abbrev pub Globals : Type 0
+Globals = List (ℕ × Bool)
+
+abbrev pub memory_type : ℕ → ℕ → Option ℕ → Option ℕ
+memory_type flags initial maximum =
+    let cap = cond (ltb flags 4) 65536 (2 ^ 48) in
+    let ok : Bool = elim maximum [
+      | None ↦ eqb flags 0 || eqb flags 4
+      | Some n ↦ eqb (flags % 2) 1 && leb initial n && leb n cap
+    ] in
+    cond (ltb flags 8 && leb initial cap && ok)
+         (Some (cond (ltb flags 4) 127 126)) None
+
+abbrev pub memory : wire.Bytes → ℕ → Option (ℕ × ℕ)
+memory xs i =
+    elim (reader.memory xs i) [
+      | None ↦ None
+      | Some p ↦ elim (memory_type p.0.0 p.0.1 p.0.2) [
+          | None ↦ None
+          | Some ty ↦ Some (ty, p.1)
+        ]
+    ]
+
+abbrev pub global_type : wire.Bytes → ℕ → Option (ℕ × Bool × ℕ)
+global_type xs i =
+    let t = get_or xs i 0 in
+    let b = get_or xs (i + 1) 0 in
+    cond (leb (i + 2) (length xs) && op.scalar t && leb b 1)
+         (Some (t, eqb b 1, i + 2)) None
+
+abbrev pub const_step : wire.Bytes → Globals → ℕ → ℕ → Option wire.Bytes
+const_step values globals byte imm =
+    let g = get_or globals imm (0, false) in
+    cond (eqb byte 35)
+      (cond (ltb imm (length globals) && not g.1) (Some (values ++ [ g.0 ])) None)
+      (cond ((leb 65 byte && leb byte 68) || (leb 106 byte && leb byte 108) ||
+          (leb 124 byte && leb byte 126))
+        (stack.effect values false [] byte imm) None)
+
+abbrev pub init_run : wire.Bytes → wire.Bytes → Globals → ℕ → ℕ → wire.Bytes → Option ℕ
+init_run [] _ _ _ _ _ = None
+init_run (_ ∷ fs) xs globals want pos values =
+    elim (op.read xs pos) [
+      | None ↦ None
+      | Some p ↦ cond (eqb p.0 11)
+        (cond (eqb (length values) 1 && eqb (get_or values 0 0) want) (Some p.2) None)
+        (elim (const_step values globals p.0 p.1) [
+          | None ↦ None
+          | Some next ↦ init_run fs xs globals want p.2 next
+        ])
+    ]
+
+abbrev pub initializer : wire.Bytes → ℕ → Globals → ℕ → Option ℕ
+initializer xs start globals want = init_run xs xs globals want start []
+
+abbrev pub global : wire.Bytes → ℕ → Globals → Option (ℕ × Bool × ℕ × ℕ)
+global xs i globals =
+    elim (global_type xs i) [
+      | None ↦ None
+      | Some t ↦ elim (initializer xs t.2 globals t.0) [
+          | None ↦ None
+          | Some e ↦ Some (t.0, t.1, t.2, e)
+        ]
+    ]
+
+abbrev pub segment : wire.Bytes → ℕ → wire.Bytes → Globals → Option (Option ℕ × ℕ × ℕ × ℕ)
+segment xs i mem globals =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some f ↦ cond (eqb f.0 1)
+        (elim (wire.block xs f.1) [
+          | None ↦ None
+          | Some payload ↦ Some (None, f.1, payload.0, payload.1)
+        ])
+        (cond (ltb 2 f.0) None
+        (elim (cond (eqb f.0 2) (wire.number xs f.1 false) (Some (0, f.1))) [
+          | None ↦ None
+          | Some m ↦ cond (leb (length mem) m.0) None
+            (elim (initializer xs m.1 globals (get_or mem m.0 0)) [
+              | None ↦ None
+              | Some d ↦ elim (wire.block xs d) [
+                  | None ↦ None
+                  | Some payload ↦ Some (Some m.0, m.1, payload.0, payload.1)
+                ]
+            ])
+        ]))
+    ]

@@ -1,0 +1,21 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.storage_sections.crate.given {𝓁} as ask
+use Rattle.storage_sections.specs as spec
+abbrev pub memory_run : ask.memory_run-given
+memory_run = record {
+    loop-fuel = λ s. spec.memory_run s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.memory_run s.xs.now s.xs.now s.start s.count s.args.init;
+}
+abbrev pub global_run : ask.global_run-given
+global_run = record {
+    loop-fuel = λ s. spec.global_run s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.global_run s.xs.now s.xs.now s.start s.count s.args.init;
+}
+abbrev pub data_run : ask.data_run-given
+data_run = record {
+    loop-fuel = λ s. spec.data_run s.fuel-iterator s.xs.now s.i s.n s.mem.now s.globals.now ≡
+        spec.data_run s.xs.now s.xs.now s.start s.count s.mem.now s.globals.now;
+}

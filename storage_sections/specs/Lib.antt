@@ -1,0 +1,58 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.storage.specs as storage
+
+abbrev pub memory_run : wire.Bytes → wire.Bytes → ℕ → ℕ → wire.Bytes → Option wire.Bytes
+memory_run [] xs i n out = cond (eqb n 0 && eqb i (length xs)) (Some out) None
+memory_run (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some out) None)
+    (elim (storage.memory xs i) [
+      | None ↦ None
+      | Some m ↦ memory_run fs xs m.1 (n - 1) (out ++ [ m.0 ])
+    ])
+
+abbrev pub memories : wire.Bytes → wire.Bytes → Option wire.Bytes
+memories xs init =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (length init + n.0) 100) (memory_run xs xs n.1 n.0 init) None
+    ]
+
+abbrev pub global_run : wire.Bytes → wire.Bytes → ℕ → ℕ → storage.Globals → Option storage.Globals
+global_run [] xs i n out = cond (eqb n 0 && eqb i (length xs)) (Some out) None
+global_run (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some out) None)
+    (elim (storage.global xs i out) [
+      | None ↦ None
+      | Some g ↦ global_run fs xs g.3 (n - 1) (out ++ [ (g.0, g.1) ])
+    ])
+
+abbrev pub globals : wire.Bytes → storage.Globals → Option storage.Globals
+globals xs init =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (length init + n.0) 1000000) (global_run xs xs n.1 n.0 init) None
+    ]
+
+abbrev pub data_run : wire.Bytes → wire.Bytes → ℕ → ℕ → wire.Bytes → storage.Globals → Bool
+data_run [] xs i n _ _ = eqb n 0 && eqb i (length xs)
+data_run (_ ∷ fs) xs i n mem gs =
+    cond (eqb n 0) (eqb i (length xs))
+    (elim (storage.segment xs i mem gs) [
+      | None ↦ false
+      | Some d ↦ data_run fs xs d.3 (n - 1) mem gs
+    ])
+
+abbrev pub segments : wire.Bytes → wire.Bytes → storage.Globals → Bool
+segments xs mem gs =
+    elim (wire.number xs 0 false) [
+      | None ↦ false
+      | Some n ↦ leb n.0 100000 && data_run xs xs n.1 n.0 mem gs
+    ]

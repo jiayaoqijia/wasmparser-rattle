@@ -11,5 +11,6 @@ rattle_library(
         "//section_reader",
         "//control",
         "//scalar_ops",
+        "//core_ops",
     ],
 )

@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "core_ops",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//scalar_ops",
+        "//wasm_binary",
+        "//wide",
+    ],
+)

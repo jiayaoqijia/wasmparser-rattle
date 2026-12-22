@@ -1,0 +1,92 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.module_reader.specs as parser
+use Rattle.scalar_tables.specs as table
+use Rattle.scalar_control.specs as ctrl
+use Rattle.scalar_validation.specs as scalar
+use Rattle.storage_sections.specs as sections
+use Rattle.core_externals.specs as ext
+
+-- Signatures, resolved external index spaces and type cost, next function
+-- awaiting a body, and declared data count (zero when absent).
+abbrev pub Context : Type 0
+Context = table.Sigs × ext.Imports × ℕ × ℕ
+
+abbrev pub storage : Context → ℕ → wire.Bytes → Option Context
+storage ctx id xs =
+    let t = ctx.1 in
+    cond (eqb id 5)
+      (elim (sections.memories xs t.1) [
+        | None ↦ None
+        | Some mem ↦ Some (ctx.0, (t.0, mem, t.2, t.3), ctx.2, ctx.3)
+      ])
+    (cond (eqb id 6)
+      (elim (sections.globals xs t.2) [
+        | None ↦ None
+        | Some gs ↦ Some (ctx.0, (t.0, t.1, gs, t.3), ctx.2, ctx.3)
+      ])
+    (cond (eqb id 7 || eqb id 8)
+      (elim (table.sizes t.0 ctx.0 []) [
+        | None ↦ None
+        | Some sizes ↦ cond (eqb id 7)
+          (elim (ext.exports xs sizes (length t.1) (length t.2) t.3) [
+            | None ↦ None
+            | Some cost ↦ Some (ctx.0, (t.0, t.1, t.2, cost), ctx.2, ctx.3)
+          ]) (cond (scalar.start sizes xs) (Some ctx) None)
+      ])
+    (cond (eqb id 12)
+      (elim (wire.number xs 0 false) [
+        | None ↦ None
+        | Some n ↦ cond (leb n.0 100000 && eqb n.1 (length xs))
+            (Some (ctx.0, t, ctx.2, n.0)) None
+      ])
+    (cond (eqb id 11 && sections.segments xs t.1 t.2) (Some ctx) None))))
+
+abbrev pub section : Context → ℕ → wire.Bytes → Option Context
+section ctx id xs =
+    cond (eqb id 0) (Some ctx)
+    (cond (eqb id 1)
+      (elim (table.types xs) [
+        | None ↦ None
+        | Some tys ↦ Some (tys, ctx.1, ctx.2, ctx.3)
+      ])
+    (cond (eqb id 2)
+      (elim (ext.imports xs ctx.0) [
+        | None ↦ None
+        | Some t ↦ Some (ctx.0, t, length t.0, ctx.3)
+      ])
+    (cond (eqb id 3)
+      (elim (table.funcs xs (length ctx.0) false ctx.1.0) [
+        | None ↦ None
+        | Some fs ↦ Some (ctx.0, (fs, ctx.1.1, ctx.1.2, ctx.1.3), ctx.2, ctx.3)
+      ])
+    (storage ctx id xs))))
+
+abbrev pub consume : Context → ℕ → ℕ → wire.Bytes → Option Context
+consume ctx kind id xs =
+    cond (eqb kind 2 || eqb kind 4) (Some ctx)
+    (cond (eqb kind 3) (section ctx id xs)
+    (cond (eqb kind 5 && ltb ctx.2 (length ctx.1.0) &&
+           ctrl.validate_core xs ctx.0 ctx.1.0 ctx.2 ctx.1.1 ctx.1.2 ctx.3)
+        (Some (ctx.0, ctx.1, ctx.2 + 1, ctx.3)) None))
+
+abbrev pub run : wire.Bytes → wire.Bytes → parser.State → Context → Bool
+run [] _ _ _ = false
+run (_ ∷ fs) xs state ctx =
+    let step = parser.parse state xs true in
+    let c = step.1 in
+    cond (eqb c.0 6) (eqb ctx.2 (length ctx.1.0) && eqb (length xs) 0)
+    (elim (consume ctx c.0 c.1 (take (c.3 - c.2) (drop c.2 xs))) [
+      | None ↦ false
+      | Some next ↦ run fs (drop c.3 xs) step.0 next
+    ])
+
+abbrev pub validate : wire.Bytes → Bool
+validate xs = run xs xs ((0, 0, 0), (0, 0, None)) ([], ([], [], [], 1), 0, 0)

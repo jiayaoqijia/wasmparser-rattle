@@ -146,3 +146,56 @@ pub fn validate(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)], indices: &[usize], k: usi
         Some((locals, start)) => check(xs, tys, indices, locals.as_slice(), ty.1.as_slice(), start),
     }
 }
+
+fn extended_step(tys: &[Sig], indices: &[usize], locals: &[u8], results: &[u8],
+        mem: &[u8], globals: &[(u8, bool)], count: u32, s: State,
+        op: core_ops::Instruction) -> Option<State>
+    ensures { result ≡ specs.extended_step tys.now indices.now locals.now results.now mem.now globals.now count s op }
+{
+    if op.0 == 35 || op.0 == 36 || (op.0 >= 40 && op.0 <= 64) || op.0 >= 256 {
+        let out = core_effects::effect(s.1.0, s.1.1, mem, globals, count, op)?;
+        return Some((s.0, (out, s.1.1)));
+    }
+    step(tys, indices, locals, results, s, op.0 as u8, op.1)
+}
+
+fn extended_check(xs: &[u8], tys: &[Sig], indices: &[usize], locals: &[u8],
+         results: &[u8], mem: &[u8], globals: &[(u8, bool)], count: u32, start: usize) -> bool
+    ensures { result ≡ specs.extended_check xs.now tys.now indices.now locals.now results.now mem.now globals.now count start }
+{
+    let mut pos = start;
+    let mut s = (Vec::new(), (Vec::new(), false));
+    for &fuel in xs {
+        let op = match core_ops::read(xs, pos) {
+            None => return false,
+            Some(p) => p,
+        };
+        if op.0 == 11 && s.0.is_empty() {
+            return op.4 == xs.len() && scalar_stack::finish(s.1.0, s.1.1, results);
+        }
+        s = match extended_step(tys, indices, locals, results, mem, globals, count, s, op) {
+            None => return false,
+            Some(next) => next,
+        };
+        pos = op.4;
+    }
+    false
+}
+
+/// Body validation against already checked declaration tables. Memory entries
+/// give the address type. A missing data count is represented by zero.
+pub fn validate_core(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)], indices: &[usize], k: usize,
+                     mem: &[u8], globals: &[(u8, bool)], count: u32) -> bool
+    ensures { result ≡ specs.validate_core xs.now tys.now indices.now k mem.now globals.now count }
+{
+    if xs.len() > 7654321 { return false; }
+    let ty = match lookup(tys, indices, k) {
+        None => return false,
+        Some(t) => t,
+    };
+    match scalar_tables::locals(xs, ty.0.as_slice()) {
+        None => false,
+        Some((locals, start)) => extended_check(xs, tys, indices, locals.as_slice(),
+            ty.1.as_slice(), mem, globals, count, start),
+    }
+}

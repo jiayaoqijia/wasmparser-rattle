@@ -3,9 +3,9 @@
 <img src="docs/logo.svg" width="88" alt="Section reader">
 
 **Partial, private research port.** Parse a WebAssembly core module a chunk at a time, inspect its
-declarations and instructions, or check modules containing scalar functions. The widest validator handles
-i32, i64, f32 and f64, multiple functions and results, calls and structured control. It rejects modules
-with memory, globals, tables and other unsupported features. The component model remains outside the profile.
+declarations and instructions, or check modules with scalar functions, memories, globals and data segments.
+The widest validator handles i32, i64, f32 and f64, multiple results, structured control, multi-memory
+and bulk memory. Tables, indirect calls, references and components remain outside the profile.
 Unaudited and unsuitable for production.
 
 The upstream reference is [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
@@ -56,7 +56,8 @@ four bytes. The envelope reader waits for eight.
 ## Inspecting payloads
 
 [The example](example/src/main.rt) inspects a function exported as `answer` and checks a second function
-that selects an i64 using an i32 condition. Neither function executes. Field indices are byte offsets in the slice supplied to each reader.
+that selects an i64 using an i32 condition. A third module loads an i32 at an immutable global offset.
+The example checks these functions without executing them. Field indices are byte offsets in the supplied slice.
 
 | API | Output |
 |---|---|
@@ -74,6 +75,44 @@ that selects an i64 using an i32 condition. Neither function executes. Field ind
 | `scalar_ops::shape(op)` | Input type, operand count and output type for numeric opcodes 0x41 through 0xc4. Constants have no input and use zero for the input type. |
 | `scalar_tables::{types, funcs, locals}` | Parse parameter and result vectors, resolve indices and expand local groups in declaration order. |
 
+## Checking modules with memory and globals
+
+Use `core_validation::validate(module)` for the widest profile. It builds the declaration tables itself.
+In addition to the scalar functions below it checks memory, global, data count and data sections. Ordinary
+imports and exports may mix functions, globals and memories. Each kind has its own index space starting
+with imports. Export names must be unique across all three kinds.
+
+| API | Output |
+|---|---|
+| `core_ops::read(xs, i)` | Tag, scalar immediate or byte offset, two u32 fields and next index. The cursor method is `read_core_operator()`. |
+| `core_ops::access(tag)` | Value type and maximum alignment exponent for scalar loads and stores. |
+| `storage::memory(xs, i)` | Validated address type and next index. |
+| `storage::global(xs, i, globals)` | Scalar type, mutability, and the initializer's start and end. Supply all earlier globals. |
+| `storage::segment(xs, i, mem, globals)` | Optional target memory, initializer start, payload start and end. Passive segments use the length prefix position for the second field. |
+| `storage_sections::{memories, globals, segments}` | Append declared memory and global types to their imported prefixes or check all data segments. |
+| `core_externals::{imports, exports}` | Resolve function indices, memory address types and global types. Track the cumulative type cost of imports and exports. |
+
+A memory32 address has type i32 and its immediate offset must fit in a u32. A memory64 address has type
+i64. The profile supports up to 100 memories with 64 KiB pages. A memory can hold at most 65,536 pages
+with 32-bit addresses or 2^48 pages with 64-bit addresses. A maximum must cover the initial count.
+Shared memories require a maximum. The validator checks types without allocating linear memory.
+
+For loads and stores, the two u32 fields give the alignment exponent and memory index. For example,
+`28 42 01 08` reads as i32.load, offset 8, alignment 2, memory 1. The raw reader also represents an
+array target by adding 32 to the alignment field. Validation excludes array targets. For memory.size
+and memory.grow, the first field gives the memory index. The 0xfc prefix uses a tag of 256 plus the
+subopcode. The fields give the indices in wire order. Absent fields are zero.
+
+Global initializers and active segment offsets accept numeric constants, immutable earlier global reads,
+and i32 or i64 add, subtract and multiply. The checker requires one value of the expected type at end.
+It checks global.get and global.set, all scalar loads and stores, memory.size, memory.grow, memory.copy,
+memory.fill, memory.init, data.drop and the eight saturating float-to-integer conversions. memory.init
+and data.drop require a declared data count and a valid segment index. Passive data needs no memory.
+
+The previous function and signature limits apply. The profile caps globals at one million, data segments
+at 100,000 and exports at 4,096. Each memory or global import or export adds one to the aggregate type
+size. Reaching one million fails.
+
 ## Checking scalar functions
 
 Use `scalar_validation::validate(xs)` to check a complete function-only module. Its section and resource
@@ -88,6 +127,13 @@ For a single body, call `scalar_control::validate(body, types, indices, k)`. Sup
 with the local group count. Build the type table with `scalar_tables::types` and append function type indices
 with `scalar_tables::funcs`, imports first. Here `k` is the function index, including the imported functions
 that precede it. The table stores each declared type once.
+
+**Direct body checks trust the supplied tables.** Use the builders on complete sections in order.
+`scalar_tables::funcs` checks the newly appended indices only. A caller-supplied invalid prefix can
+survive an empty extension. A fabricated result byte zero acts as a wildcard in the low-level stack
+checker. Module validation rejects zero as a result type. Prefer the complete module entry points for
+external bytes. The same trust boundary applies to `scalar_control::validate_core` and its memory and
+global tables.
 
 For example, a function taking i64 and i32 and returning i64 can use the following body.
 
@@ -160,15 +206,23 @@ The listed fixtures test agreement with the pinned Rust crate. See [SOUNDNESS.md
 | [Original validator](validation/specs/Lib.antt) and [extended profile](module_validation/specs/Lib.antt) | Exact decisions for the specified grammars and [declaration checks](declarations/specs/Lib.antt) | 1,175 original checks and 1,950 extended module cases |
 | [Scalar operators](scalar_ops/specs/Lib.antt) | Constant bits, block signatures, cursor progress and numeric stack effects | 986 additional reads including truncations, NaN payloads and padded s33 indices |
 | [Scalar declarations](scalar_tables/specs/Lib.antt), [operands](scalar_stack/specs/Lib.antt), [control](scalar_control/specs/Lib.antt) and [module checks](scalar_validation/specs/Lib.antt) | Exact typed stack transitions and module decisions | 14,827 additional modules including 633 accepted by Rust |
+| [Memory operations](core_ops/specs/Lib.antt) and [stack effects](core_effects/specs/Lib.antt) | Immediate fields, cursor bounds, alignment, address and value types | 3,614 operation reads |
+| [Storage](storage/specs/Lib.antt) and [sections](storage_sections/specs/Lib.antt) | Page limits, typed initializers and segment ranges | 8 global entries and 24 data segments |
+| [Imports and exports](core_externals/specs/Lib.antt) and [module validation](core_validation/specs/Lib.antt) | Mixed index spaces, charges and exact module decisions | 10,470 additional modules, 615 accepted by Rust |
 
-The pinned oracle generates 52,284 comparison records. These include repeats, accepted and rejected
+The pinned oracle generates 66,402 records. Two capture expected differences for select with zero or two
+result types. The upstream reader decodes these forms and validation rejects them. This port's readers
+reject them immediately without advancing. The other 66,400 records compare supported cases.
+These include repeats, accepted and rejected
 modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
-branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight records
-exercise the aggregate size limit on imported and exported signatures, including mixed cases. Additional assertions
+branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight initial records
+exercise the aggregate size limit on imported and exported signatures. Eight more test the one-unit cost
+of a global or memory import and export. Additional assertions
 exercise retained cursors and out-of-range input. The scalar validator also checks the 1,175 original and
 1,950 extended cases. For each opcode 0x45 through 0xc4 the generator compares all one-input and
 two-input scalar combinations with each scalar result type. The Rust validator accepts exactly one
-combination per opcode. No benchmark or independent audit has been completed.
+combination per opcode. The widest checker also replays all earlier validation cases. No independent
+audit has been completed.
 
 ## Quickstart
 
@@ -185,12 +239,25 @@ cargo run --locked --manifest-path tests/oracle/Cargo.toml > build/vectors
 bazel-bin/tests/vector_test/vector_test build/vectors
 ```
 
+## Resource probes
+
+The linked replay binary also accepts `--measure calls 16` or `--measure branches 16`.
+Choose 1, 16 or 128 result types. Each synthetic module contains 512 calls or 512 shallow indexed
+branches. The probe reports median elapsed nanoseconds per scalar validation over 17 groups of five
+and the process high-water resident set from Linux. The modules use unreachable to clear the stack
+between operations. The probe validates both module profiles once before timing the scalar checker.
+
+Both the example and a probe process terminated by signal under a 256 MiB virtual address-space
+limit on the test guest. They ran under a 2 GiB limit. See [SECURITY.md](SECURITY.md) before choosing
+resource limits for another environment.
+
 ## Missing coverage
 
-The scalar validator omits memory operations and declarations, globals, tables, data and element segments,
-indirect calls, branch tables, tail calls, saturating conversions, references, exceptions, SIMD, components
-and configurable proposals. Some unsupported declarations have field readers. The i32 profiles have
-narrower operator sets and support no mixed types. The module reader can still reach End on an invalid module.
+The widest validator omits tables, elements, indirect calls, branch tables, tail calls, reference types,
+GC, SIMD, exceptions, compact imports, custom page sizes, atomic instructions, shared globals, components
+and configurable proposals. Some unsupported declarations have field readers. The scalar-only validator
+excludes memory operations, globals, data and saturating conversions. The i32 profiles are narrower.
+The module reader can still reach End on an invalid module.
 Errors lack upstream locations and need-more-data hints.
 The profile caps exports at 4,096, below Rust's one million. API and feature compatibility, full
 conformance testing and independent review remain open.

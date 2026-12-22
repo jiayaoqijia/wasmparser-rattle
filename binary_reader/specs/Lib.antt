@@ -10,6 +10,7 @@ use Rattle.names.specs as names
 use Rattle.wide.specs as wide
 use Rattle.control.specs as ops
 use Rattle.scalar_ops.specs as scalar
+use Rattle.core_ops.specs as ops_core
 
 abbrev pub State : Type 0
 State = wire.Bytes × ℕ
@@ -83,4 +84,10 @@ abbrev pub limits : State → Option Memory × State
 limits s = elim (memory s.0 s.1) [
   | None ↦ (None, s)
   | Some r ↦ (Some r.0, (s.0, r.1))
+]
+
+abbrev pub core_instruction : State → Option (ℕ × ℕ × ℕ × ℕ) × State
+core_instruction s = elim (ops_core.read s.0 s.1) [
+  | None ↦ (None, s)
+  | Some r ↦ (Some (r.0, r.1, r.2, r.3), (s.0, r.4))
 ]

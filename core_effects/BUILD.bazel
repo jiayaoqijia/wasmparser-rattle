@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "core_effects",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//core_ops",
+        "//scalar_stack",
+    ],
+)

@@ -128,7 +128,104 @@ fn scalar_boundaries() {
     }
 }
 
+fn core_boundaries() {
+    // The body and append helpers assume validated caller-supplied tables.
+    let example = [0, 65, 0, 11];
+    let fabricated = [(vec![], vec![0])];
+    assert!(scalar_control::validate(&example, &fabricated, &[0], 0));
+    assert_eq!(scalar_tables::types(&[1, 96, 0, 1, 0]), None);
+    let invalid = scalar_tables::funcs(&[0], 1, false, vec![1]).unwrap();
+    assert_eq!(invalid, vec![1]);
+    assert_eq!(scalar_tables::sizes(&invalid, &fabricated), None);
+    assert_eq!(core_ops::read(&[40, 0, 0], usize::MAX), None);
+    assert_eq!(
+        core_ops::read(&[28, 129, 0, 127], 0),
+        Some((28, 127, 0, 0, 4))
+    );
+    assert_eq!(core_ops::read(&[28, 1], 0), None);
+    assert_eq!(core_ops::read(&[252, 12, 0, 0], 0), None);
+    assert_eq!(storage::global_type(&[127, 1], usize::MAX), None);
+    assert_eq!(storage::initializer(&[0, 11], 0, &[], 127), None);
+    assert_eq!(
+        storage::initializer(&[35, 0, 11], 0, &[(127, true)], 127),
+        None
+    );
+    assert_eq!(
+        storage::initializer(&[35, 0, 11], 0, &[(127, false)], 127),
+        Some(3)
+    );
+    assert_eq!(storage::memory_type(0, 65536, None), Some(127));
+    assert_eq!(storage::memory_type(4, 1 << 48, None), Some(126));
+    assert_eq!(storage::memory_type(4, u64::MAX, None), None);
+    assert_eq!(storage::memory_type(3, 1, None), None);
+    assert_eq!(storage::memory_type(2, 1, Some(10)), None);
+    assert_eq!(storage::memory_type(7, 1, Some(1)), Some(126));
+    assert_eq!(
+        storage_sections::memories(&[1, 0, 0], vec![126]),
+        Some(vec![126, 127])
+    );
+    assert_eq!(
+        storage_sections::globals(&[1, 126, 1, 35, 0, 11], vec![(126, false)]),
+        Some(vec![(126, false), (126, true)])
+    );
+    assert_eq!(
+        storage_sections::globals(&[1, 126, 1, 35, 0, 11], vec![(126, true)]),
+        None
+    );
+    assert!(!storage_sections::segments(
+        &[1, 0, 65, 0, 11, 1],
+        &[127],
+        &[]
+    ));
+    assert!(storage_sections::segments(
+        &[1, 0, 65, 0, 11, 1, 42],
+        &[127],
+        &[]
+    ));
+    assert_eq!(core_externals::unit_charge(999998), Some(999999));
+    assert_eq!(core_externals::unit_charge(999999), None);
+    assert_eq!(core_externals::unit_charge(usize::MAX), None);
+    assert_eq!(
+        core_externals::imports(
+            &[3, 0, 0, 2, 0, 0, 0, 0, 3, 127, 0, 0, 0, 0, 0],
+            &[(vec![127], vec![126])]
+        ),
+        Some((vec![0], vec![127], vec![(127, false)], 7))
+    );
+    assert_eq!(
+        core_externals::exports(&[2, 1, 65, 0, 0, 1, 65, 2, 0], &[(1, 1)], 1, 0, 7),
+        None
+    );
+    assert_eq!(
+        core_externals::exports(&[2, 1, 65, 0, 0, 1, 66, 2, 0], &[(1, 1)], 1, 0, 7),
+        Some(12)
+    );
+    assert_eq!(
+        core_effects::effect(
+            vec![126, 127, 127],
+            false,
+            &[126, 127],
+            &[],
+            0,
+            (266, 0, 0, 1, 0)
+        ),
+        Some(vec![])
+    );
+    assert_eq!(
+        core_effects::effect(
+            vec![126, 127, 126],
+            false,
+            &[126, 127],
+            &[],
+            0,
+            (266, 0, 0, 1, 0)
+        ),
+        None
+    );
+}
+
 fn boundaries() {
+    core_boundaries();
     scalar_boundaries();
     assert_eq!(type_budget::charge(998999, (998, 0)), Some(999999));
     assert_eq!(type_budget::charge(998999, (999, 0)), None);
@@ -195,11 +292,75 @@ fn boundaries() {
     }
 }
 
+// Local resource measurement for scalar calls and shallow indexed branches.
+// The input modules exercise validation only. No WebAssembly code executes.
+fn measure(kind: &str, arity: usize) {
+    assert!(matches!(arity, 1 | 16 | 128));
+    fn leb(mut n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        while n >= 128 {
+            out.push(n as u8 | 128);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    }
+    fn section(m: &mut Vec<u8>, id: u8, payload: &[u8]) {
+        m.push(id);
+        m.extend(leb(payload.len()));
+        m.extend(payload);
+    }
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    let mut tys = vec![2, 96, 0];
+    tys.extend(leb(arity));
+    tys.extend(vec![126; arity]);
+    tys.extend([96, 0, 0]);
+    section(&mut m, 1, &tys);
+    section(&mut m, 3, &[2, 0, 1]);
+    let mut body = vec![0];
+    for _ in 0..512 {
+        match kind {
+            "calls" => body.extend([16, 0, 0]),
+            "branches" => body.extend([2, 0, 0, 13, 0, 11, 0]),
+            _ => panic!("expected calls or branches"),
+        }
+    }
+    body.push(11);
+    let mut code = vec![2, 3, 0, 0, 11];
+    code.extend(leb(body.len()));
+    code.extend(body);
+    section(&mut m, 10, &code);
+    assert!(core_validation::validate(&m));
+    assert!(scalar_validation::validate(&m));
+    let mut samples = Vec::new();
+    for _ in 0..17 {
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            assert!(scalar_validation::validate(std::hint::black_box(&m)));
+        }
+        samples.push(start.elapsed().as_nanos() / 5);
+    }
+    samples.sort_unstable();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let hwm = status.lines().find(|s| s.starts_with("VmHWM:")).unwrap();
+    println!(
+        "{kind} arity={arity} bytes={} median_ns={} {hwm}",
+        m.len(),
+        samples[8]
+    );
+}
+
 fn main() {
     let path = std::env::args_os().nth(1).expect("vector path");
+    if path == "--measure" {
+        let mut args = std::env::args().skip(2);
+        measure(&args.next().unwrap(), args.next().unwrap().parse().unwrap());
+        return;
+    }
     let file = std::fs::read_to_string(path).unwrap();
-    let mut counts = [0usize; 12];
+    let mut counts = [0usize; 17];
     let mut accepted_scalar = 0;
+    let mut accepted_core = 0;
     let mut short_calls = 0;
     let mut valid = 0;
     let mut steps = 0;
@@ -255,6 +416,7 @@ fn main() {
                 assert_eq!(validation::validate(&bytes(f[3])), ok, "{line}");
                 assert_eq!(module_validation::validate(&bytes(f[3])), ok, "{line}");
                 assert_eq!(scalar_validation::validate(&bytes(f[3])), ok, "{line}");
+                assert_eq!(core_validation::validate(&bytes(f[3])), ok, "{line}");
                 counts[2] += 1;
             }
             "p" => {
@@ -311,6 +473,7 @@ fn main() {
                 assert_eq!(module_validation::validate(&xs), ok, "{line}");
                 valid += ok as usize;
                 assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
+                assert_eq!(core_validation::validate(&xs), ok, "{line}");
                 counts[7] += 1;
             }
             "w" => {
@@ -362,6 +525,7 @@ fn main() {
                 let ok = f[1] == "1";
                 assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
                 accepted_scalar += ok as usize;
+                assert_eq!(core_validation::validate(&xs), ok, "{line}");
                 counts[10] += 1;
             }
             "y" => {
@@ -385,22 +549,101 @@ fn main() {
                 assert_eq!(r.position(), expected.map_or(pos, |p| p.2));
                 counts[11] += 1;
             }
+            "x" => {
+                let ok = f[1] == "1";
+                assert_eq!(core_validation::validate(&xs), ok, "{line}");
+                accepted_core += ok as usize;
+                counts[12] += 1;
+            }
+            "z" => {
+                let i = f[1].parse().unwrap();
+                let want = if f[3] == "-" {
+                    None
+                } else {
+                    Some((
+                        f[3].parse().unwrap(),
+                        f[4].parse().unwrap(),
+                        f[5].parse().unwrap(),
+                        f[6].parse().unwrap(),
+                        f[7].parse().unwrap(),
+                    ))
+                };
+                assert_eq!(core_ops::read(&xs, i), want, "{line}");
+                if let Some((op, _, _, _, _)) = want {
+                    let align = if f[8] == "-" {
+                        None
+                    } else {
+                        Some(f[8].parse().unwrap())
+                    };
+                    assert_eq!(core_ops::access(op).map(|p| p.1), align, "{line}");
+                }
+                let mut cursor = BinaryReader::new(&xs);
+                assert!(cursor.read_bytes(i).is_some());
+                assert_eq!(
+                    cursor.read_core_operator(),
+                    want.map(|(tag, imm, a, b, _)| (tag, imm, a, b))
+                );
+                assert_eq!(cursor.position(), want.map_or(i, |p| p.4));
+                counts[13] += 1;
+            }
+            "g" => {
+                let want = (
+                    f[3].parse().unwrap(),
+                    f[4] == "1",
+                    f[5].parse().unwrap(),
+                    f[6].parse().unwrap(),
+                );
+                assert_eq!(storage::global(&xs, 1, &[]), Some(want), "{line}");
+                counts[14] += 1;
+            }
+            "d" => {
+                let mem = if f[3] == "-" {
+                    None
+                } else {
+                    Some(f[3].parse().unwrap())
+                };
+                let want = (
+                    mem,
+                    f[4].parse().unwrap(),
+                    f[5].parse().unwrap(),
+                    f[6].parse().unwrap(),
+                );
+                assert_eq!(
+                    storage::segment(&xs, 1, &[127, 126], &[]),
+                    Some(want),
+                    "{line}"
+                );
+                counts[15] += 1;
+            }
+            "j" => {
+                // Rust decoded TypedSelectMulti. The profile excludes these arities.
+                let mut r = BinaryReader::new(&xs);
+                assert!(r.read_bytes(1).is_some());
+                assert_eq!(r.read_scalar_operator(), None);
+                assert_eq!(r.read_core_operator(), None);
+                assert_eq!(r.position(), 1);
+                counts[16] += 1;
+            }
             _ => panic!("bad record"),
         }
     }
     assert_eq!(
         counts,
-        [9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986]
+        [
+            9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986, 10470, 3614, 8, 24,
+            2
+        ]
     );
     assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
     assert_eq!(accepted_scalar, 633);
+    assert_eq!(accepted_core, 615);
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",
         counts.iter().sum::<usize>()
     );
     println!(
-        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types, scalar modules, scalar operators. {accepted_scalar} accepted scalar modules. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
+        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types, scalar modules, scalar operators, core modules, memory operators, globals, data segments, expected profile exclusions. {accepted_core} accepted core modules. {accepted_scalar} accepted scalar modules. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
     );
 }
 

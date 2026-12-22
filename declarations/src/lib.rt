@@ -75,7 +75,7 @@ pub fn funcs(xs: &[u8], tys: &[(usize, usize)], imported: bool,
     funcs_run(xs, tys, imported, start, count, init)
 }
 
-fn unique(names: &[Vec<u8>], name: &[u8]) -> bool
+pub fn unique(names: &[Vec<u8>], name: &[u8]) -> bool
     ensures { result ≡ specs.unique names.now name.now }
 {
     for key in names {

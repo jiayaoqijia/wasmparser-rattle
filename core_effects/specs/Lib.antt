@@ -1,0 +1,101 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+
+use Rattle.core_ops.specs as ops
+use Rattle.scalar_stack.specs as stack
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+abbrev pub Globals : Type 0
+Globals = List (ℕ × Bool)
+
+abbrev pub global : Bytes → Bool → Globals → ℕ → Bool → Option Bytes
+global xs dead globals k write =
+    let g = get_or globals k (0, false) in
+    cond (leb (length globals) k) None
+    (cond write (cond g.1 (stack.remove xs dead g.0) None) (Some (xs ++ [ g.0 ])))
+
+abbrev pub address : Bytes → ℕ → Option ℕ
+address mem k =
+    let t = get_or mem k 0 in
+    cond (ltb k (length mem) && (eqb t 127 || eqb t 126)) (Some t) None
+
+abbrev pub access : Bytes → Bool → Bytes → ops.Instruction → Option Bytes
+access xs dead mem op =
+    elim (address mem op.3) [
+      | None ↦ None
+      | Some addr ↦ elim (ops.access op.0) [
+          | None ↦ None
+          | Some a ↦ cond (ltb a.1 op.2 || (eqb addr 127 && ltb 4294967295 op.1)) None
+            (cond (leb 54 op.0)
+              (elim (stack.remove xs dead a.0) [
+                | None ↦ None
+                | Some args ↦ stack.remove args dead addr
+              ])
+              (elim (stack.remove xs dead addr) [
+                | None ↦ None
+                | Some args ↦ Some (args ++ [ a.0 ])
+              ]))
+        ]
+    ]
+
+abbrev pub resize : Bytes → Bool → Bytes → ℕ → Bool → Option Bytes
+resize xs dead mem k grow =
+    elim (address mem k) [
+      | None ↦ None
+      | Some addr ↦ elim (cond grow (stack.remove xs dead addr) (Some xs)) [
+          | None ↦ None
+          | Some out ↦ Some (out ++ [ addr ])
+        ]
+    ]
+
+abbrev pub triple : Bytes → Bool → ℕ → ℕ → ℕ → Option Bytes
+triple xs dead dst src len =
+    elim (stack.remove xs dead len) [
+      | None ↦ None
+      | Some args ↦ elim (stack.remove args dead src) [
+          | None ↦ None
+          | Some base ↦ stack.remove base dead dst
+        ]
+    ]
+
+abbrev pub bulk : Bytes → Bool → Bytes → ℕ → ops.Instruction → Option Bytes
+bulk xs dead mem count op =
+    cond (eqb op.0 264 || eqb op.0 265)
+      (cond (leb count op.2) None
+      (cond (eqb op.0 265) (Some xs)
+      (elim (address mem op.3) [
+        | None ↦ None
+        | Some dst ↦ triple xs dead dst 127 127
+      ])))
+      (elim (address mem op.2) [
+        | None ↦ None
+        | Some dst ↦ cond (eqb op.0 267) (triple xs dead dst 127 dst)
+            (cond (eqb op.0 266)
+            (elim (address mem op.3) [
+              | None ↦ None
+              | Some src ↦ triple xs dead dst src (cond (eqb src 127) 127 dst)
+            ]) None)
+      ])
+
+abbrev pub saturating : Bytes → Bool → ℕ → Option Bytes
+saturating xs dead op =
+    let arg = cond (leb op 257 || eqb op 260 || eqb op 261) 125 124 in
+    elim (stack.remove xs dead arg) [
+      | None ↦ None
+      | Some out ↦ Some (out ++ [ cond (leb op 259) 127 126 ])
+    ]
+
+abbrev pub effect : Bytes → Bool → Bytes → Globals → ℕ → ops.Instruction → Option Bytes
+effect xs dead mem globals count op =
+    cond (eqb op.0 35 || eqb op.0 36) (global xs dead globals op.1 (eqb op.0 36))
+    (cond (leb 40 op.0 && leb op.0 62) (access xs dead mem op)
+    (cond (eqb op.0 63 || eqb op.0 64) (resize xs dead mem op.2 (eqb op.0 64))
+    (cond (ltb op.0 256) None
+    (cond (ltb op.0 264) (saturating xs dead op.0)
+        (bulk xs dead mem count op)))))

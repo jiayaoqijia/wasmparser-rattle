@@ -1,0 +1,83 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Global = (u8, bool);
+
+fn memory_run(xs: &[u8], start: usize, count: u32, init: Vec<u8>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.memory_run xs.now xs.now start count init }
+{
+    let mut out = init;
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let (ty, end) = storage::memory(xs, i)?;
+        out.push(ty);
+        i = end;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(out) } else { None }
+}
+
+/// Append declared memory address types to imported memories.
+pub fn memories(xs: &[u8], init: Vec<u8>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.memories xs.now init }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if init.len() > 100 || count as usize > 100 - init.len() { return None; }
+    memory_run(xs, start, count, init)
+}
+
+fn global_run(xs: &[u8], start: usize, count: u32, init: Vec<Global>) -> Option<Vec<Global>>
+    ensures { result ≡ specs.global_run xs.now xs.now start count init }
+{
+    let mut out = init;
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let (ty, mutable, _, end) = storage::global(xs, i, out.as_slice())?;
+        out.push((ty, mutable));
+        i = end;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(out) } else { None }
+}
+
+/// Append declared global types, checking each initializer before insertion.
+pub fn globals(xs: &[u8], init: Vec<(u8, bool)>) -> Option<Vec<(u8, bool)>>
+    ensures { result ≡ specs.globals xs.now init }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if init.len() > 1000000 || count as usize > 1000000 - init.len() { return None; }
+    global_run(xs, start, count, init)
+}
+
+fn data_run(xs: &[u8], start: usize, count: u32, mem: &[u8], globals: &[Global]) -> bool
+    ensures { result ≡ specs.data_run xs.now xs.now start count mem.now globals.now }
+{
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        i = match storage::segment(xs, i, mem, globals) {
+            None => return false,
+            Some(r) => r.3,
+        };
+        n -= 1;
+    }
+    n == 0 && i == xs.len()
+}
+
+/// Check the complete data section. The enclosing parser checks any
+/// data-count declaration against this section's count.
+pub fn segments(xs: &[u8], mem: &[u8], globals: &[(u8, bool)]) -> bool
+    ensures { result ≡ specs.segments xs.now mem.now globals.now }
+{
+    match wasm_binary::number(xs, 0, false) {
+        None => false,
+        Some((n, start)) => n <= 100000 && data_run(xs, start, n, mem, globals),
+    }
+}

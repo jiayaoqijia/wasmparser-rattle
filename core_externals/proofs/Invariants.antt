@@ -1,0 +1,16 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.core_externals.crate.given {𝓁} as ask
+use Rattle.core_externals.specs as spec
+abbrev pub imported : ask.imported-given
+imported = record {
+    loop-fuel = λ s. spec.import_run s.fuel-iterator s.xs.now s.tys.now s.i s.n s.state ≡
+        spec.imported s.xs.now s.tys.now s.start s.count;
+}
+abbrev pub exported : ask.exported-given
+exported = record {
+    loop-fuel = λ s. spec.export_run s.fuel-iterator s.xs.now s.funcs.now s.sizes s.i s.n s.cost s.seen ≡
+        spec.exported s.xs.now s.funcs.now s.sizes s.start s.count;
+}

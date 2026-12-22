@@ -1,0 +1,76 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+pub type Instruction = (u16, u64, u32, u32, usize);
+
+fn memarg(xs: &[u8], i: usize, op: u8) -> Option<Instruction>
+    ensures exact { result ≡ specs.memarg xs.now i op }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.4) × (p.4 ≤ length xs.now) }
+    ensures flags { (p : _) → result ≡ Some p → p.2 < 64 }
+    ensures target {
+        (p : _) → result ≡ Some p → (p.2 < 16) ⊎ ((32 ≤ p.2) × (p.2 < 48))
+    }
+{
+    let (flags, next) = wasm_binary::number(xs, i, false)?;
+    // The pinned raw reader enables all parse flags. Bit 4 is reserved
+    // for ordering on atomic operations. Bits 5 and 6 are exclusive.
+    if flags >= 96 || flags % 32 >= 16 { return None; }
+    let (mem, at) = if flags >= 32 { wasm_binary::number(xs, next, false)? } else { (0, next) };
+    let (offset, end) = wide::number(xs, at, false)?;
+    Some((op as u16, offset, flags % 64, mem, end))
+}
+
+fn prefixed(xs: &[u8], i: usize) -> Option<Instruction>
+    ensures exact { result ≡ specs.prefixed xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.4) × (p.4 ≤ length xs.now) }
+    ensures tag { (p : _) → result ≡ Some p → (256 ≤ p.0) × (p.0 ≤ 267) }
+{
+    let (sub, next) = wasm_binary::number(xs, i, false)?;
+    if sub > 11 { return None; }
+    let op = 256 + sub as u16;
+    if sub < 8 { return Some((op, 0, 0, 0, next)); }
+    let (first, at) = wasm_binary::number(xs, next, false)?;
+    if sub == 9 || sub == 11 { return Some((op, 0, first, 0, at)); }
+    let (second, end) = wasm_binary::number(xs, at, false)?;
+    Some((op, 0, first, second, end))
+}
+
+/// Tag, scalar immediate or byte offset, two u32 immediates, next index.
+/// Load/store fields are tagged alignment and target index. A GC array
+/// adds 32 to the alignment. Validation excludes arrays. For memory.size/grow
+/// the first field is the index. For 0xfc use tag 256 + subopcode and
+/// the indices in wire order. Absent fields are zero.
+pub fn read(xs: &[u8], i: usize) -> Option<Instruction>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.4) × (p.4 ≤ length xs.now) }
+{
+    if i >= xs.len() { return None; }
+    let op = xs[i];
+    if op >= 40 && op <= 62 { return memarg(xs, i + 1, op); }
+    if op == 63 || op == 64 {
+        let (mem, end) = wasm_binary::number(xs, i + 1, false)?;
+        return Some((op as u16, 0, mem, 0, end));
+    }
+    if op == 252 { return prefixed(xs, i + 1); }
+    let (byte, value, end) = scalar_ops::read(xs, i)?;
+    Some((byte as u16, value, 0, 0, end))
+}
+
+/// Value type and maximum alignment exponent of each scalar load and store.
+pub fn access(op: u16) -> Option<(u8, u32)>
+    ensures exact { result ≡ specs.access op }
+    ensures align { (p : _) → result ≡ Some p → p.1 ≤ 3 }
+{
+    if op < 40 || op > 62 { return None; }
+    if op == 40 || op == 54 { return Some((127, 2)); }
+    if op == 41 || op == 55 { return Some((126, 3)); }
+    if op == 42 || op == 56 { return Some((125, 2)); }
+    if op == 43 || op == 57 { return Some((124, 3)); }
+    if op <= 45 || op == 58 { return Some((127, 0)); }
+    if op <= 47 || op == 59 { return Some((127, 1)); }
+    if op <= 49 || op == 60 { return Some((126, 0)); }
+    if op <= 51 || op == 61 { return Some((126, 1)); }
+    Some((126, 2))
+}

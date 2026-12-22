@@ -1,0 +1,73 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.wide.specs as wide
+use Rattle.scalar_ops.specs as scalar
+
+abbrev pub Instruction : Type 0
+Instruction = ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev pub memarg : wire.Bytes → ℕ → ℕ → Option Instruction
+memarg xs i op =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some f ↦ cond (leb 96 f.0 || leb 16 (f.0 % 32)) None
+        (elim (cond (leb 32 f.0) (wire.number xs f.1 false) (Some (0, f.1))) [
+          | None ↦ None
+          | Some m ↦ elim (wide.number xs m.1 false) [
+              | None ↦ None
+              | Some d ↦ Some (op, d.0, f.0 % 64, m.0, d.1)
+            ]
+        ])
+    ]
+
+abbrev pub prefixed : wire.Bytes → ℕ → Option Instruction
+prefixed xs i =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some s ↦ let op = 256 + s.0 in
+        cond (ltb 11 s.0) None
+        (cond (ltb s.0 8) (Some (op, 0, 0, 0, s.1))
+        (elim (wire.number xs s.1 false) [
+          | None ↦ None
+          | Some a ↦ cond (eqb s.0 9 || eqb s.0 11) (Some (op, 0, a.0, 0, a.1))
+            (elim (wire.number xs a.1 false) [
+              | None ↦ None
+              | Some b ↦ Some (op, 0, a.0, b.0, b.1)
+            ])
+        ]))
+    ]
+
+abbrev pub read : wire.Bytes → ℕ → Option Instruction
+read xs i =
+    let op = get_or xs i 0 in
+    cond (leb (length xs) i) None
+    (cond (leb 40 op && leb op 62) (memarg xs (i + 1) op)
+    (cond (eqb op 63 || eqb op 64)
+        (elim (wire.number xs (i + 1) false) [
+          | None ↦ None
+          | Some m ↦ Some (op, 0, m.0, 0, m.1)
+        ])
+    (cond (eqb op 252) (prefixed xs (i + 1))
+    (elim (scalar.read xs i) [
+      | None ↦ None
+      | Some p ↦ Some (p.0, p.1, 0, 0, p.2)
+    ]))))
+
+abbrev pub access : ℕ → Option (ℕ × ℕ)
+access op =
+    cond (ltb op 40 || ltb 62 op) None
+    (Some (cond (eqb op 40 || eqb op 54) (127, 2)
+      (cond (eqb op 41 || eqb op 55) (126, 3)
+      (cond (eqb op 42 || eqb op 56) (125, 2)
+      (cond (eqb op 43 || eqb op 57) (124, 3)
+      (cond (leb op 45 || eqb op 58) (127, 0)
+      (cond (leb op 47 || eqb op 59) (127, 1)
+      (cond (leb op 49 || eqb op 60) (126, 0)
+      (cond (leb op 51 || eqb op 61) (126, 1) (126, 2))))))))))
