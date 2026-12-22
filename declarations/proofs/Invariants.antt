@@ -1,0 +1,25 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, [], length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.declarations.crate.given {𝓁} as ask
+use Rattle.declarations.specs as spec
+abbrev pub types_run : ask.types_run-given
+types_run = record {
+    loop-fuel = λ s. spec.types_run s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.types_run s.xs.now s.xs.now s.start s.count [];
+}
+abbrev pub funcs_run : ask.funcs_run-given
+funcs_run = record {
+    loop-fuel = λ s. spec.funcs_run s.fuel-iterator s.xs.now s.tys.now s.imported s.i s.n s.out ≡
+        spec.funcs_run s.xs.now s.xs.now s.tys.now s.imported s.start s.count s.args.init;
+}
+abbrev pub unique : ask.unique-given
+unique = record {
+    loop-key = λ s. spec.unique s.key-iterator s.name.now ≡ spec.unique s.names.now s.name.now;
+}
+abbrev pub exports_run : ask.exports_run-given
+exports_run = record {
+    loop-fuel = λ s. spec.exports_run s.fuel-iterator s.xs.now s.count s.i s.n s.names ≡
+        spec.exports_run s.xs.now s.xs.now s.count s.start s.qty [];
+}

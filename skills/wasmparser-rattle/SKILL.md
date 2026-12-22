@@ -1,6 +1,6 @@
 ---
 name: wasmparser-rattle
-description: Use the local Rattle WebAssembly core-module reader for incremental section and code-body events, 32-bit LEB values, selected operators and restricted straight-line i32 validation.
+description: Use the local Rattle WebAssembly core-module reader for incremental section and code-body events, 32-bit and 64-bit LEB values, typed entries, selected operators and structured i32 validation.
 license: GPL-3.0-only
 ---
 
@@ -15,7 +15,13 @@ Add dependencies for the required targets only.
 | Target | Operation |
 |---|---|
 | `//wasm_binary` | Read u32 or s32 bit patterns with `read32`. A successful read gives status 2 and a next index. |
-| `//wasmparser` | Use one `Parser::new()` per module. Keep the whole unread suffix for event 0. |
+| `//module_reader` | Use one `Parser::new()` per module for ordering and count checks. Retain the entire unread suffix after event 0. |
+| `//wasmparser` | Envelope framing alone. This reports some budget errors earlier than the module reader. |
+| `//binary_reader`, `//wide` | Borrow an input slice with BinaryReader or use read64 at a byte offset. Memory metadata decoding includes 64-bit limits. |
+| `//section_reader`, `//names` | Read numeric signatures and local groups, UTF-8 names, function imports and exports at explicit offsets. |
+| `//declarations` | Resolve i32 signatures and imported or defined function indices from complete sections. |
+| `//control` | Validate a single structured i32 body against a table of parameter and result counts. |
+| `//module_validation` | Validate the extended function-only i32 profile. Check the supported section, operator and size limits first. |
 | `//operators` | Read selected opcodes from an instruction offset. Validate a body with its zero local count. |
 | `//validation` | Check the one-type, i32-only module profile. Unsupported features return false. |
 
@@ -23,6 +29,7 @@ For parsing, consume tuple field 3 bytes on events 2 through 5. Use fields 2 and
 Stop on event 1 or 6. Never interpret framing success as general module validation. Set a buffer bound and pass an
 accurate EOF flag. The parser holds counts and offsets internally and leaves the input buffer with the caller.
 
-In proofs, use `Rattle.wasmparser.specs.event` and `next` for the return value and state. Use the range clauses
-before slicing. The validator contract refers to `Rattle.validation.specs.validate`. Run the documented Linux
-build and comparator whenever adding a production.
+In proofs, use `Rattle.module_reader.specs.parse` for the module parser's state and event pair. Use the range
+clauses before slicing. The extended validator contract refers to `Rattle.module_validation.specs.validate`.
+See [the example](../../example/src/main.rt) and run the documented Linux build and comparator whenever
+adding a production.

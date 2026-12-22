@@ -1,0 +1,66 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.names.specs as names
+
+abbrev pub numeric : ℕ → Bool
+numeric b = leb 123 b && leb b 127
+
+abbrev pub values : wire.Bytes → Bool → Bool
+values [] _ = true
+values (x ∷ xs) only = (cond only (eqb x 127) (numeric x)) && values xs only
+
+abbrev pub vector : wire.Bytes → ℕ → Bool → Option (ℕ × ℕ)
+vector xs i only =
+    elim (wire.block xs i) [
+      | None ↦ None
+      | Some p ↦ cond (leb (p.1 - p.0) 1000 && values (take (p.1 - p.0) (drop p.0 xs)) only)
+            (Some p) None
+    ]
+
+abbrev pub signature : wire.Bytes → ℕ → Bool → Option (ℕ × ℕ × ℕ × ℕ)
+signature xs i only =
+    cond (eqb (get_or xs i 0) 96)
+    (elim (vector xs (i + 1) only) [
+      | None ↦ None
+      | Some p ↦ elim (vector xs p.1 only) [
+          | None ↦ None
+          | Some r ↦ Some (p.0, p.1, r.0, r.1)
+        ]
+    ]) None
+
+abbrev pub export : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ)
+export xs i =
+    elim (names.read xs i) [
+      | None ↦ None
+      | Some p ↦
+        let kind = get_or xs p.1 0 in
+        cond (ltb p.1 (length xs) && leb kind 4)
+          (elim (wire.number xs (p.1 + 1) false) [
+           | None ↦ None
+           | Some n ↦ Some (p.0, p.1, kind, n.0, n.1)
+          ]) None
+    ]
+
+abbrev pub function_import : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+function_import xs i =
+    elim (names.read xs i) [
+      | None ↦ None
+      | Some m ↦ elim (export xs m.1) [
+          | None ↦ None
+          | Some n ↦ cond (eqb n.2 0) (Some (m.0, m.1, n.0, n.1, n.3, n.4)) None
+        ]
+    ]
+
+abbrev pub local_group : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+local_group xs i =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some p ↦ let b = get_or xs p.1 0 in
+        cond (numeric b) (Some (p.0, b, p.1 + 1)) None
+    ]

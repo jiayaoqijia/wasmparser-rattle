@@ -1,0 +1,46 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//! Inspect one function exported as "answer", with no module execution.
+
+use binary_reader::BinaryReader;
+use module_reader::Parser;
+
+#[unconfined]
+fn main() {
+    let module: &[u8] = &[
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 5, 1, 96, 0, 1, 127,
+        3, 2, 1, 0,
+        7, 10, 1, 6, 97, 110, 115, 119, 101, 114, 0, 0,
+        10, 6, 1, 4, 0, 65, 42, 11,
+    ];
+    assert!(module_validation::validate(module));
+    let mut parser = Parser::new();
+    assert!(parser.parse(module.split_at(4).0, false).0 == 0);
+    let mut rest = module;
+    loop {
+        let (kind, id, start, end, _, _) = parser.parse(rest, true);
+        if kind == 6 { break; }
+        assert!(kind >= 2);
+        let payload = rest.split_at(start).1.split_at(end - start).0;
+        if kind == 3 && id == 7 {
+            let mut r = BinaryReader::new(payload);
+            assert!(r.read32(false) == Some(1));
+            let name = r.read_name().unwrap();
+            assert!(name.len() == 6);
+            let (_, _, tag, index, _) = section_reader::export(payload, 1).unwrap();
+            assert!(tag == 0 && index == 0);
+            println!("function export index {index}");
+        }
+        if kind == 5 {
+            let mut r = BinaryReader::new(payload);
+            assert!(r.read32(false) == Some(0));
+            let (op, imm) = r.read_operator().unwrap();
+            assert!(op == 65 && imm == 42);
+            assert!(r.read_operator().unwrap().0 == 11 && r.eof());
+            println!("i32.const {imm}");
+        }
+        rest = rest.split_at(end).1;
+    }
+    assert!(rest.is_empty());
+}

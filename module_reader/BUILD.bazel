@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "module_reader",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//wasmparser",
+        "//wasm_binary",
+        "//names",
+    ],
+)

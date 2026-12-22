@@ -1,6 +1,7 @@
 // Copyright 2026 The wasmparser-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Replay tests/oracle output against linked Rattle libraries.
+use binary_reader::BinaryReader;
 use wasmparser::Parser;
 
 fn bytes(s: &str) -> Vec<u8> {
@@ -15,6 +16,7 @@ fn trace(fields: &[&str]) -> usize {
     let step: usize = fields[1].parse().unwrap();
     let xs = bytes(fields[2]);
     let mut parser = Parser::new();
+    let mut checked = module_reader::Parser::new();
     let mut limit = 0;
     let mut i = 0;
     let mut done = false;
@@ -22,6 +24,7 @@ fn trace(fields: &[&str]) -> usize {
         assert!(!done);
         let want: Vec<usize> = word.split(',').map(|s| s.parse().unwrap()).collect();
         let c = parser.parse(&xs[i..limit], limit == xs.len());
+        assert_eq!(checked.parse(&xs[i..limit], limit == xs.len()), c);
         assert_eq!(
             [c.0 as usize, c.1 as usize, c.2, c.3, c.4 as usize, c.5].as_slice(),
             want,
@@ -41,6 +44,22 @@ fn trace(fields: &[&str]) -> usize {
 }
 
 fn boundaries() {
+    let mut cursor = BinaryReader::new(&[2, 97, 98, 128, 0, 65, 127, 11]);
+    assert_eq!(cursor.read_bytes(usize::MAX), None);
+    assert_eq!(cursor.read_name(), Some(b"ab".as_slice()));
+    assert_eq!(cursor.read32(false), Some(0));
+    assert_eq!(cursor.read_operator(), Some((65, u32::MAX)));
+    assert_eq!(cursor.read_operator(), Some((11, 0)));
+    assert!(cursor.eof());
+    assert_eq!(cursor.read_operator(), None);
+    assert_eq!(cursor.read_bytes(0), Some(&[][..]));
+    assert_eq!(wide::read64(&[], usize::MAX, false), (0, 0, 0));
+    assert_eq!(binary_reader::memory(&[], usize::MAX), None);
+    assert_eq!(control::read(&[], usize::MAX), None);
+    assert_eq!(section_reader::signature(&[], usize::MAX, false), None);
+    assert_eq!(names::read(&[], usize::MAX), None);
+    assert!(names::utf8(&[0xf4, 0x8f, 0xbf, 0xbf]));
+    assert!(!names::utf8(&[0xf4, 0x90, 0x80, 0x80]));
     let header = b"\0asm\x01\0\0\0";
     let mut p = Parser::new();
     for n in 0..8 {
@@ -87,7 +106,9 @@ fn boundaries() {
 fn main() {
     let path = std::env::args_os().nth(1).expect("vector path");
     let file = std::fs::read_to_string(path).unwrap();
-    let mut counts = [0usize; 4];
+    let mut counts = [0usize; 10];
+    let mut short_calls = 0;
+    let mut valid = 0;
     let mut steps = 0;
     for line in file.lines() {
         let f: Vec<_> = line.split_whitespace().collect();
@@ -103,10 +124,19 @@ fn main() {
                 assert_eq!(wasm_binary::read32(&xs, 0, signed), expected, "{line}");
                 let mut shifted = vec![17; 3];
                 shifted.extend(&xs);
+                let mut shifted_result = expected;
+                if expected.0 == 2 {
+                    shifted_result.2 += 3;
+                }
+                assert_eq!(wasm_binary::read32(&shifted, 3, signed), shifted_result);
                 assert_eq!(
                     wasm_binary::number(&shifted, 3, signed),
                     (expected.0 == 2).then_some((expected.1, expected.2 + 3))
                 );
+                let mut r = BinaryReader::new(&shifted);
+                assert_eq!(r.read_bytes(3), Some(&shifted[..3]));
+                assert_eq!(r.read32(signed), (expected.0 == 2).then_some(expected.1));
+                assert_eq!(r.position(), 3 + expected.2);
                 counts[0] += 1;
             }
             "o" => {
@@ -130,22 +160,179 @@ fn main() {
                     "{line}"
                 );
                 assert_eq!(validation::validate(&bytes(f[3])), ok, "{line}");
+                assert_eq!(module_validation::validate(&bytes(f[3])), ok, "{line}");
                 counts[2] += 1;
             }
             "p" => {
                 steps += trace(&f);
                 counts[3] += 1;
             }
+            "r" => {
+                let pos = f[1].parse().unwrap();
+                let expected = if f[3] == "-" {
+                    None
+                } else {
+                    Some((
+                        f[3].parse().unwrap(),
+                        f[4].parse().unwrap(),
+                        f[5].parse().unwrap(),
+                    ))
+                };
+                assert_eq!(control::read(&xs, pos), expected, "{line}");
+                if !(2..=4).contains(&xs[pos]) {
+                    assert_eq!(operators::read(&xs, pos), expected, "{line}");
+                }
+                let mut r = BinaryReader::new(&xs);
+                assert_eq!(r.read_bytes(pos), Some(&xs[..pos]));
+                assert_eq!(r.read_operator(), expected.map(|(op, imm, _)| (op, imm)));
+                assert_eq!(r.position(), expected.map_or(pos, |p| p.2));
+                counts[4] += 1;
+            }
+            "q" => {
+                typed(&f, &xs);
+                if f[1] == "n" {
+                    let mut r = BinaryReader::new(&xs);
+                    assert_eq!(r.read_bytes(1), Some(&xs[..1]));
+                    if f[3] == "-" {
+                        assert_eq!(r.read_name(), None);
+                        assert_eq!(r.position(), 1);
+                    } else {
+                        let a: usize = f[3].parse().unwrap();
+                        let b: usize = f[4].parse().unwrap();
+                        assert_eq!(r.read_name(), Some(&xs[a..b]));
+                        assert_eq!(r.position(), b);
+                        assert_eq!(r.eof(), xs.len() == b);
+                    }
+                }
+                counts[5] += 1;
+            }
+            "t" => {
+                short_calls += trace_prefix(&f, &xs[1..], line);
+                counts[6] += 1;
+            }
+            "m" => {
+                let ok = f[1] == "1";
+                assert_eq!(module_validation::validate(&xs), ok, "{line}");
+                valid += ok as usize;
+                counts[7] += 1;
+            }
+            "w" => {
+                let signed = f[1] == "1";
+                let expected = (
+                    f[3].parse().unwrap(),
+                    f[4].parse().unwrap(),
+                    f[5].parse().unwrap(),
+                );
+                assert_eq!(wide::read64(&xs, 0, signed), expected, "{line}");
+                let mut buf = vec![0xff];
+                buf.extend(&xs);
+                let mut r = BinaryReader::new(&buf);
+                assert_eq!(r.read_bytes(1), Some(&buf[..1]));
+                assert_eq!(r.read64(signed), (expected.0 == 2).then_some(expected.1));
+                assert_eq!(r.position(), 1 + expected.2);
+                counts[8] += 1;
+            }
+            "b" => {
+                let expected = if f[3] == "-" {
+                    None
+                } else {
+                    Some((
+                        (
+                            f[3].parse().unwrap(),
+                            f[4].parse().unwrap(),
+                            if f[5] == "-" {
+                                None
+                            } else {
+                                Some(f[5].parse().unwrap())
+                            },
+                            if f[6] == "-" {
+                                None
+                            } else {
+                                Some(f[6].parse().unwrap())
+                            },
+                        ),
+                        f[7].parse().unwrap(),
+                    ))
+                };
+                assert_eq!(binary_reader::memory(&xs, 1), expected, "{line}");
+                let mut r = BinaryReader::new(&xs);
+                assert!(r.read_bytes(1).is_some());
+                assert_eq!(r.read_memory(), expected.map(|v| v.0));
+                assert_eq!(r.position(), expected.map_or(1, |v| v.1));
+                counts[9] += 1;
+            }
             _ => panic!("bad record"),
         }
     }
-    assert_eq!(counts, [7680, 733, 1175, 40]);
+    assert_eq!(
+        counts,
+        [9216, 733, 1175, 40, 231, 6370, 1764, 1922, 14336, 656]
+    );
+    assert_eq!((steps, short_calls, valid), (4458, 4658, 363));
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",
         counts.iter().sum::<usize>()
     );
     println!(
-        "{counts:?} integers, operators, validations, traces. {steps} incremental parse calls."
+        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
     );
+}
+
+fn trace_prefix(fields: &[&str], xs: &[u8], line: &str) -> usize {
+    let mut parser = module_reader::Parser::new();
+    let mut i = 0;
+    let mut done = false;
+    let eof = fields[1] == "1";
+    for expected in &fields[3..] {
+        assert!(!done);
+        let want: Vec<usize> = expected.split(',').map(|s| s.parse().unwrap()).collect();
+        let c = parser.parse(&xs[i..], eof);
+        assert_eq!(
+            [c.0 as usize, c.1 as usize, c.2, c.3, c.4 as usize, c.5].as_slice(),
+            want,
+            "offset {i}, {line}"
+        );
+        assert!(c.2 <= c.3 && c.3 <= xs.len() - i);
+        if c.0 < 2 {
+            assert_eq!(parser.parse(&xs[i..], eof), c, "{line}");
+        }
+        i += c.3;
+        done = c.0 < 2 || c.0 == 6;
+    }
+    assert!(done);
+    fields.len() - 3
+}
+
+fn typed(f: &[&str], xs: &[u8]) {
+    let want = if f[3] == "-" {
+        None
+    } else {
+        Some(
+            f[3..]
+                .iter()
+                .map(|x| x.parse::<usize>().unwrap())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let read = match f[1] {
+        "n" => names::read(xs, 1).map(|(a, b)| vec![a, b]),
+        "e" => section_reader::export(xs, 1)
+            .map(|(a, b, kind, index, end)| vec![a, b, kind as usize, index as usize, end]),
+        "f" => section_reader::function_import(xs, 1)
+            .map(|(a, b, c, d, index, end)| vec![a, b, c, d, index as usize, end]),
+        "s" => {
+            let only = section_reader::signature(xs, 1, true);
+            section_reader::signature(xs, 1, false).map(|(a, b, c, d)| {
+                if let Some(r) = only {
+                    assert_eq!(r, (a, b, c, d));
+                }
+                vec![a, b, c, d, only.is_some() as usize]
+            })
+        }
+        "l" => section_reader::local_group(xs, 1)
+            .map(|(count, ty, end)| vec![count as usize, ty as usize, end]),
+        _ => panic!(),
+    };
+    assert_eq!(read, want, "{f:?}");
 }

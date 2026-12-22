@@ -115,3 +115,15 @@ impl Parser {
         c
     }
 }
+
+impl Parser {
+    /// Snapshot framing state to perform additional checks before committing.
+    pub fn fork(&self) -> Self
+        ensures { result ≡ self.now }
+    { Self { phase: self.phase, remaining: self.remaining, budget: self.budget } }
+
+    /// Current phase, remaining body count and byte budget.
+    pub fn status(&self) -> (u8, u32, usize)
+        ensures { result ≡ self.now }
+    { (self.phase, self.remaining, self.budget) }
+}

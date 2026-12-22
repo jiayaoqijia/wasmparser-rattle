@@ -1,0 +1,62 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.module_reader.specs as parser
+use Rattle.declarations.specs as decl
+use Rattle.control.specs as control
+
+-- Types, functions (including imports), next function awaiting a body.
+abbrev pub Context : Type 0
+Context = decl.Sigs × decl.Sigs × ℕ
+
+abbrev pub start : decl.Sigs → wire.Bytes → Bool
+start funcs xs =
+    elim (wire.number xs 0 false) [
+      | None ↦ false
+      | Some r ↦
+        let ty = get_or funcs r.0 (0, 0) in
+        eqb r.1 (length xs) && ltb r.0 (length funcs) && eqb ty.0 0 && eqb ty.1 0
+    ]
+
+abbrev pub section : Context → ℕ → wire.Bytes → Option Context
+section ctx id xs =
+    cond (eqb id 0) (Some ctx)
+    (cond (eqb id 1)
+        (elim (decl.types xs) [
+          | None ↦ None
+          | Some tys ↦ Some (tys, ctx.1, ctx.2)
+        ])
+    (cond (eqb id 2 || eqb id 3)
+        (elim (decl.funcs xs ctx.0 (eqb id 2) ctx.1) [
+          | None ↦ None
+          | Some funcs ↦ Some (ctx.0, funcs, cond (eqb id 2) (length funcs) ctx.2)
+        ])
+    (cond (eqb id 7 && decl.exports xs (length ctx.1)) (Some ctx)
+    (cond (eqb id 8 && start ctx.1 xs) (Some ctx) None))))
+
+abbrev pub consume : Context → ℕ → ℕ → wire.Bytes → Option Context
+consume ctx kind id xs =
+    let sig = get_or ctx.1 ctx.2 (0, 0) in
+    cond (eqb kind 2 || eqb kind 4) (Some ctx)
+    (cond (eqb kind 3) (section ctx id xs)
+    (cond (eqb kind 5 && ltb ctx.2 (length ctx.1) && control.validate xs ctx.1 sig.0 sig.1)
+        (Some (ctx.0, ctx.1, ctx.2 + 1)) None))
+
+abbrev pub run : wire.Bytes → wire.Bytes → parser.State → Context → Bool
+run [] _ _ _ = false
+run (_ ∷ fs) xs state ctx =
+    let step = parser.parse state xs true in
+    let c = step.1 in
+    cond (eqb c.0 6) (eqb ctx.2 (length ctx.1) && eqb (length xs) 0)
+    (elim (consume ctx c.0 c.1 (take (c.3 - c.2) (drop c.2 xs))) [
+      | None ↦ false
+      | Some next ↦ run fs (drop c.3 xs) step.0 next
+    ])
+
+abbrev pub validate : wire.Bytes → Bool
+validate xs = run xs xs ((0, 0, 0), (0, 0, None)) ([], [], 0)

@@ -1,0 +1,17 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.control.crate.given {𝓁} as ask
+use Rattle.control.specs as spec
+abbrev pub groups : ask.groups-given
+groups = record {
+    loop-fuel = λ s. spec.groups s.fuel-iterator s.xs.now s.pos s.n s.total ≡
+        spec.groups s.xs.now s.xs.now s.start s.count s.params;
+}
+
+abbrev pub check : ask.check-given
+check = record {
+    loop-fuel = λ s. spec.run s.fuel-iterator s.xs.now s.funcs.now s.count s.results s.pos s.stack s.d ≡
+        spec.check s.xs.now s.funcs.now s.count s.results s.start;
+}

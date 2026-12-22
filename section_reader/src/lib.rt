@@ -1,0 +1,80 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn numeric(b: u8) -> bool
+    ensures { result ≡ specs.numeric b }
+{ b >= 123 && b <= 127 }
+
+fn values(xs: &[u8], only: bool) -> bool
+    ensures { result ≡ specs.values xs.now only }
+{
+    for &b in xs {
+        if only {
+            if b != 127 { return false; }
+        } else if !numeric(b) { return false; }
+    }
+    true
+}
+
+fn vector(xs: &[u8], i: usize, only: bool) -> Option<(usize, usize)>
+    ensures exact { result ≡ specs.vector xs.now i only }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.0) × (p.0 ≤ p.1) × (p.1 ≤ length xs.now) }
+{
+    let (a, b) = wasm_binary::block(xs, i)?;
+    if b - a > 1000 || !values(xs.split_at(a).1.split_at(b - a).0, only) { return None; }
+    Some((a, b))
+}
+
+/// Numeric function type. Returns two half-open ranges for parameter
+/// and result types. Set only for an all-i32 signature.
+pub fn signature(xs: &[u8], i: usize, only: bool) -> Option<(usize, usize, usize, usize)>
+    ensures exact { result ≡ specs.signature xs.now i only }
+    ensures bounds {
+        (p : _) → result ≡ Some p → (i < p.0) × (p.0 ≤ p.1) × (p.1 < p.2) ×
+            (p.2 ≤ p.3) × (p.3 ≤ length xs.now)
+    }
+{
+    if i >= xs.len() || xs[i] != 96 { return None; }
+    let (a, b) = vector(xs, i + 1, only)?;
+    let (c, d) = vector(xs, b, only)?;
+    Some((a, b, c, d))
+}
+
+/// Name range, external kind 0..=4, index and next offset.
+pub fn export(xs: &[u8], i: usize) -> Option<(usize, usize, u8, u32, usize)>
+    ensures exact { result ≡ specs.export xs.now i }
+    ensures bounds {
+        (p : _) → result ≡ Some p → (i < p.0) × (p.0 ≤ p.1) × (p.1 < p.4) × (p.4 ≤ length xs.now)
+    }
+{
+    let (a, b) = names::read(xs, i)?;
+    if b >= xs.len() || xs[b] > 4 { return None; }
+    let (n, end) = wasm_binary::number(xs, b + 1, false)?;
+    Some((a, b, xs[b], n, end))
+}
+
+/// Single function import. Returns module and field name ranges, type index and next offset.
+pub fn function_import(xs: &[u8], i: usize) -> Option<(usize, usize, usize, usize, u32, usize)>
+    ensures exact { result ≡ specs.function_import xs.now i }
+    ensures bounds {
+        (p : _) → result ≡ Some p → (i < p.0) × (p.0 ≤ p.1) × (p.1 < p.2) ×
+            (p.2 ≤ p.3) × (p.3 < p.5) × (p.5 ≤ length xs.now)
+    }
+{
+    let (a, b) = names::read(xs, i)?;
+    let (c, d, kind, n, end) = export(xs, b)?;
+    if kind != 0 { return None; }
+    Some((a, b, c, d, n, end))
+}
+
+/// Count, numeric value type and next offset of one local group.
+pub fn local_group(xs: &[u8], i: usize) -> Option<(u32, u8, usize)>
+    ensures exact { result ≡ specs.local_group xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.2) × (p.2 ≤ length xs.now) }
+{
+    let (count, end) = wasm_binary::number(xs, i, false)?;
+    if end >= xs.len() || !numeric(xs[end]) { return None; }
+    Some((count, xs[end], end + 1))
+}

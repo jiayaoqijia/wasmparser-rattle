@@ -1,0 +1,163 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn groups(xs: &[u8], start: usize, count: u32, params: usize) -> Option<(usize, usize)>
+    ensures { result ≡ specs.groups xs.now xs.now start count params }
+{
+    let mut n = count;
+    let mut pos = start;
+    let mut total = params;
+    for &fuel in xs {
+        if n == 0 { return Some((total, pos)); }
+        let (qty, ty, end) = section_reader::local_group(xs, pos)?;
+        if ty != 127 || total > 50000 || qty as usize > 50000 - total { return None; }
+        total += qty as usize;
+        pos = end;
+        n -= 1;
+    }
+    if n == 0 { Some((total, pos)) } else { None }
+}
+
+/// Total i32 locals including parameters, and offset of the first instruction.
+pub fn locals(xs: &[u8], params: usize) -> Option<(usize, usize)>
+    ensures { result ≡ specs.locals xs.now params }
+{
+    if params > 50000 { return None; }
+    let (n, start) = wasm_binary::number(xs, 0, false)?;
+    groups(xs, start, n, params)
+}
+
+/// Adds block, loop and if with the empty or i32 direct block type.
+pub fn read(xs: &[u8], pos: usize) -> Option<(u8, u32, usize)>
+    ensures exact { result ≡ specs.read xs.now pos }
+    ensures bounds { (p : _) → result ≡ Some p → (pos < p.2) × (p.2 ≤ length xs.now) }
+{
+    if pos < xs.len() && xs[pos] >= 2 && xs[pos] <= 4 {
+        if pos + 1 >= xs.len() { return None; }
+        let t = xs[pos + 1];
+        if t != 64 && t != 127 { return None; }
+        return Some((xs[pos], t as u32, pos + 2));
+    }
+    operators::read(xs, pos)
+}
+
+type Depth = (usize, bool);
+type Frame = (u8, usize, Depth);
+type Sig = (usize, usize);
+
+fn apply(d: Depth, need: usize, give: usize) -> Option<Depth>
+    ensures { result ≡ specs.apply d need give }
+{
+    if !d.1 && d.0 < need { return None; }
+    let base = if d.0 >= need { d.0 - need } else { 0 };
+    if give > 18446744073709551615usize - base { return None; }
+    Some((base + give, d.1))
+}
+
+fn effect(funcs: &[Sig], count: usize, d: Depth, op: u8, imm: usize) -> Option<Depth>
+    ensures { result ≡ specs.effect funcs.now count d op imm }
+{
+    if op == 16 {
+        if imm >= funcs.len() { return None; }
+        return apply(d, funcs[imm].0, funcs[imm].1);
+    }
+    if op == 1 { return Some(d); }
+    if op == 65 || (op == 32 && imm < count) { return apply(d, 0, 1); }
+    if op == 26 || (op == 33 && imm < count) { return apply(d, 1, 0); }
+    if op == 69 || (op >= 103 && op <= 105) || op == 192 || op == 193 ||
+        (op == 34 && imm < count) { return apply(d, 1, 1); }
+    if (op >= 70 && op <= 79) || (op >= 106 && op <= 120) { return apply(d, 2, 1); }
+    if op == 27 { return apply(d, 3, 1); }
+    None
+}
+
+fn fits(d: Depth, arity: usize) -> bool
+    ensures { result ≡ specs.fits d arity }
+{ d.0 == arity || (d.1 && d.0 <= arity) }
+
+fn jump(stack: &[Frame], results: usize, d: Depth, label: usize, conditional: bool) -> Option<Depth>
+    ensures { result ≡ specs.jump stack.now results d label conditional }
+{
+    let n = stack.len();
+    if label > n { return None; }
+    let mut need = results;
+    if label < n {
+        let frame = stack[n - label - 1];
+        need = if frame.0 == 3 { 0 } else { frame.1 };
+    }
+    if conditional {
+        if need == 18446744073709551615usize { return None; }
+        return apply(d, need + 1, need);
+    }
+    if d.1 || d.0 >= need { return Some((0, true)); }
+    None
+}
+
+fn open_frame(stack: &mut Vec<Frame>, d: Depth, op: u8, imm: usize) -> Option<Depth>
+    ensures { (stack.new, result) ≡ specs.open_frame stack.old d op imm }
+{
+    let parent = apply(d, if op == 4 { 1 } else { 0 }, 0)?;
+    stack.push((op, if imm == 64 { 0 } else { 1 }, parent));
+    Some((0, false))
+}
+
+fn close_frame(stack: &mut Vec<Frame>, d: Depth, otherwise: bool) -> Option<Depth>
+    ensures { (stack.new, result) ≡ specs.close_frame stack.old d otherwise }
+{
+    let (op, results, parent) = stack.pop()?;
+    if !fits(d, results) { return None; }
+    if otherwise {
+        if op != 4 { return None; }
+        stack.push((5, results, parent));
+        return Some((0, false));
+    }
+    if op == 4 && results != 0 { return None; }
+    apply(parent, 0, results)
+}
+
+fn step(funcs: &[Sig], count: usize, results: usize, stack: &mut Vec<Frame>, d: Depth,
+        op: u8, imm: usize) -> Option<Depth>
+    ensures { (stack.new, result) ≡ specs.step funcs.now count results stack.old d op imm }
+{
+    if op >= 2 && op <= 4 { return open_frame(stack, d, op, imm); }
+    if op == 5 || op == 11 { return close_frame(stack, d, op == 5); }
+    if op == 0 { return Some((0, true)); }
+    if op == 15 { return jump(stack.as_slice(), results, d, stack.len(), false); }
+    if op == 12 || op == 13 { return jump(stack.as_slice(), results, d, imm, op == 13); }
+    effect(funcs, count, d, op, imm)
+}
+
+fn check(xs: &[u8], funcs: &[Sig], count: usize, results: usize, start: usize) -> bool
+    ensures { result ≡ specs.check xs.now funcs.now count results start }
+{
+    let mut pos = start;
+    let mut d = (0usize, false);
+    let mut stack = Vec::new();
+    for &fuel in xs {
+        let (op, imm, end) = match read(xs, pos) {
+            None => return false,
+            Some(p) => p,
+        };
+        if op == 11 && stack.is_empty() { return fits(d, results) && end == xs.len(); }
+        d = match step(funcs, count, results, &mut stack, d, op, imm as usize) {
+            None => return false,
+            Some(next) => next,
+        };
+        pos = end;
+    }
+    false
+}
+
+/// Check one complete i32 body against its external signature and the
+/// table of all function signatures in index order (imports first).
+pub fn validate(xs: &[u8], funcs: &[(usize, usize)], params: usize, results: usize) -> bool
+    ensures { result ≡ specs.validate xs.now funcs.now params results }
+{
+    if xs.len() > 7654321 { return false; }
+    match locals(xs, params) {
+        None => false,
+        Some((count, start)) => check(xs, funcs, count, results, start),
+    }
+}

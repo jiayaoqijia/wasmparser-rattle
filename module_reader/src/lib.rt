@@ -1,0 +1,140 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use std::marker::Model;
+use wasmparser::Chunk;
+
+type Track = (u8, u32, Option<u32>);
+
+fn rank(id: u8) -> u8
+    ensures { result ≡ specs.rank id }
+{
+    if id <= 5 { return id; }
+    if id == 13 { return 6; }
+    if id <= 9 { return id + 1; }
+    if id == 12 { return 11; }
+    if id <= 11 { return id + 2; }
+    0
+}
+
+fn magic(xs: &[u8]) -> bool
+    ensures { result ≡ specs.magic xs.now }
+{ xs.len() >= 4 && xs[0] == 0 && xs[1] == 97 && xs[2] == 115 && xs[3] == 109 }
+
+fn prefix(prev: u8, xs: &[u8]) -> u8
+    ensures { result ≡ specs.prefix prev xs.now }
+{
+    if magic(xs) { return 1; }
+    let (status, _, end) = wasm_binary::read32(xs, 1, false);
+    if status != 2 { return 2; }
+    let r = rank(xs[0]);
+    if r > 0 && r <= prev { return 1; }
+    if xs[0] == 10 && wasm_binary::read32(xs, end, false).0 == 0 { return 0; }
+    2
+}
+
+// Read the complete delimited item before checking its section budget.
+fn preflight(s: (u8, u32, usize), prev: u8, xs: &[u8]) -> u8
+    ensures { result ≡ specs.preflight s prev xs.now }
+{
+    if s.0 == 0 { return if xs.len() >= 4 && !magic(xs) { 1 } else { 2 }; }
+    if s.0 == 3 { return 2; }
+    if s.0 == 2 && s.1 > 0 {
+        let (status, n, end) = wasm_binary::read32(xs, 0, false);
+        if status == 0 || (status == 2 && n as usize > xs.len() - end) { return 0; }
+        return 2;
+    }
+    if s.0 == 2 && s.2 > 0 { return 2; }
+    prefix(prev, xs)
+}
+
+fn matches(declared: Option<u32>, actual: u32) -> bool
+    ensures { result ≡ specs.matches declared actual }
+{ match declared { None => true, Some(n) => n == actual } }
+
+fn section(t: Track, id: u8, ys: &[u8]) -> Option<Track>
+    ensures { result ≡ specs.section t id ys.now }
+{
+    if id == 0 {
+        names::read(ys, 0)?;
+        return Some(t);
+    }
+    if id > 13 { return Some(t); }
+    let (count, end) = wasm_binary::number(ys, 0, false)?;
+    if (id == 8 || id == 12) && end != ys.len() { return None; }
+    let r = rank(id);
+    if id == 3 { return Some((r, count, t.2)); }
+    if id == 12 { return Some((r, t.1, Some(count))); }
+    if id == 11 {
+        if !matches(t.2, count) { return None; }
+        return Some((r, t.1, None));
+    }
+    Some((r, t.1, t.2))
+}
+
+fn advance(t: Track, c: Chunk, xs: &[u8]) -> Option<Track>
+    requires { (c.2 ≤ c.3) × (c.3 ≤ length xs.now) }
+    ensures { result ≡ specs.advance t c xs.now }
+    ensures code { (u : _) → result ≡ Some u → c.0 ≡ 4 → (t.1 ≡ c.4) × (u.1 ≡ 0) }
+    ensures end { (u : _) → result ≡ Some u → c.0 ≡ 6 → (t.1 ≡ 0) × (specs.matches t.2 0 ≡ true) }
+{
+    if c.0 == 3 { return section(t, c.1, xs.split_at(c.2).1.split_at(c.3 - c.2).0); }
+    if c.0 == 4 {
+        if t.1 != c.4 { return None; }
+        return Some((12, 0, t.2));
+    }
+    if c.0 == 6 && (t.1 != 0 || !matches(t.2, 0)) { return None; }
+    Some(t)
+}
+
+#[derive(Drop)]
+pub struct Parser {
+    core: wasmparser::Parser,
+    track: Track,
+}
+
+impl Model for Parser {
+    ghost Value = { specs.State };
+    ghost Parser = { λ core track. (core, track) };
+}
+
+impl Parser {
+    pub fn new() -> Self
+        ensures { result ≡ ((0, 0, 0), (0, 0, None)) }
+    { Self { core: wasmparser::Parser::new(), track: (0, 0, None) } }
+
+    /// Core module v1. Includes section ordering, counts and custom names.
+    /// On need more or error the previous cursor is retained.
+    pub fn parse(&mut self, xs: &[u8], eof: bool) -> Chunk
+        ensures exact { (self.new, result) ≡ specs.parse self.old xs.now eof }
+        ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) }
+        ensures atomic { result.0 < 2 → self.new ≡ self.old }
+        ensures declarations {
+            result.0 ≡ 4 → (self.old.1.1 ≡ result.4) × (self.new.1.1 ≡ 0)
+        }
+        ensures body {
+            result.0 ≡ 5 → (self.new.0.1 + 1 ≡ self.old.0.1) ×
+                (self.new.0.2 + result.3 ≡ self.old.0.2)
+        }
+        ensures complete {
+            result.0 ≡ 6 → (self.old.1.1 ≡ 0) × (specs.matches self.old.1.2 0 ≡ true)
+        }
+    {
+        let p = preflight(self.core.status(), self.track.0, xs);
+        if p == 0 { return (if eof { 1 } else { 0 }, 0, 0, 0, 0, 0); }
+        if p == 1 { return (1, 0, 0, 0, 0, 0); }
+        let mut candidate = self.core.fork();
+        let c = candidate.parse(xs, eof);
+        if c.0 < 2 { return c; }
+        match advance(self.track, c, xs) {
+            None => (1, 0, 0, 0, 0, 0),
+            Some(t) => {
+                self.core = candidate;
+                self.track = t;
+                c
+            }
+        }
+    }
+}

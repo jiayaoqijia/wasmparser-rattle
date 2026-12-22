@@ -1,0 +1,80 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.wasmparser.specs as raw
+use Rattle.names.specs as names
+
+-- Highest standard section rank, outstanding function count, optional data count.
+abbrev pub Track : Type 0
+Track = ℕ × ℕ × Option ℕ
+abbrev pub State : Type 0
+State = raw.State × Track
+
+abbrev pub rank : ℕ → ℕ
+rank id =
+    cond (leb id 5) id (cond (eqb id 13) 6 (cond (leb id 9) (id + 1)
+    (cond (eqb id 12) 11 (cond (leb id 11) (id + 2) 0))))
+
+abbrev pub magic : wire.Bytes → Bool
+magic xs = leb 4 (length xs) && eqb (get_or xs 0 0) 0 && eqb (get_or xs 1 0) 97 &&
+    eqb (get_or xs 2 0) 115 && eqb (get_or xs 3 0) 109
+
+abbrev pub prefix : ℕ → wire.Bytes → ℕ
+prefix prev xs =
+    let id = get_or xs 0 0 in
+    let n = wire.read32 xs 1 false in
+    cond (magic xs) 1
+    (cond (not (eqb n.0 2)) 2
+    (cond (ltb 0 (rank id) && leb (rank id) prev) 1
+    (cond (eqb id 10 && eqb (wire.read32 xs n.2 false).0 0) 0 2)))
+
+abbrev pub preflight : raw.State → ℕ → wire.Bytes → ℕ
+preflight s prev xs =
+    let n = wire.read32 xs 0 false in
+    cond (eqb s.0 0) (cond (leb 4 (length xs) && not (magic xs)) 1 2)
+    (cond (eqb s.0 3) 2
+    (cond (eqb s.0 2 && ltb 0 s.1)
+        (cond (eqb n.0 0 || (eqb n.0 2 && ltb (length xs) (n.2 + n.1))) 0 2)
+    (cond (eqb s.0 2 && ltb 0 s.2) 2 (prefix prev xs))))
+
+abbrev pub matches : Option ℕ → ℕ → Bool
+matches declared actual = elim declared [ | None ↦ true | Some n ↦ eqb n actual ]
+
+abbrev pub section : Track → ℕ → wire.Bytes → Option Track
+section t id ys =
+    cond (eqb id 0) (elim (names.read ys 0) [ | None ↦ None | Some _ ↦ Some t ])
+    (cond (ltb 13 id) (Some t)
+    (elim (wire.number ys 0 false) [
+      | None ↦ None
+      | Some n ↦
+        let r = rank id in
+        cond ((eqb id 8 || eqb id 12) && not (eqb n.1 (length ys))) None
+        (cond (eqb id 3) (Some (r, n.0, t.2))
+        (cond (eqb id 12) (Some (r, t.1, Some n.0))
+        (cond (eqb id 11) (cond (matches t.2 n.0) (Some (r, t.1, None)) None)
+        (Some (r, t.1, t.2)))))
+    ]))
+
+abbrev pub advance : Track → raw.Chunk → wire.Bytes → Option Track
+advance t c xs =
+    cond (eqb c.0 3) (section t c.1 (take (c.3 - c.2) (drop c.2 xs)))
+    (cond (eqb c.0 4) (cond (eqb t.1 c.4) (Some (12, 0, t.2)) None)
+    (cond (eqb c.0 6 && not (eqb t.1 0 && matches t.2 0)) None (Some t)))
+
+abbrev pub commit : State → raw.Chunk → wire.Bytes → State × raw.Chunk
+commit s c xs = cond (ltb c.0 2) (s, c)
+    (elim (advance s.1 c xs) [
+      | None ↦ (s, raw.invalid)
+      | Some t ↦ ((raw.next s.0 c, t), c)
+    ])
+
+abbrev pub parse : State → wire.Bytes → Bool → State × raw.Chunk
+parse s xs eof =
+    let p = preflight s.0 s.1.0 xs in
+    cond (eqb p 0) (s, raw.short eof)
+    (cond (eqb p 1) (s, raw.invalid) (commit s (raw.event s.0 xs eof) xs))

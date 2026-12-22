@@ -30,7 +30,8 @@ fn section(xs: &mut Vec<u8>, id: u8, payload: &[u8]) {
 
 fn module(arity: usize, bodies: &[Vec<u8>]) -> Vec<u8> {
     let mut m = b"\0asm\x01\0\0\0".to_vec();
-    let mut ty = vec![1, 96, arity as u8];
+    let mut ty = vec![1, 96];
+    ty.extend(unsigned(arity));
     ty.extend(vec![127; arity]);
     ty.extend([1, 127]);
     section(&mut m, 1, &ty);
@@ -118,24 +119,20 @@ fn function(arity: usize, body: Vec<u8>) {
     }
 }
 
+mod extended;
+
 fn main() {
+    extended::run();
     for signed in [false, true] {
         for width in 1..=5 {
             for last in 0..=255u8 {
                 for pad in [128, 171, 255] {
                     let mut xs = vec![pad; width - 1];
                     xs.push(last);
-                    let mut r = BinaryReader::new(&xs, 0);
-                    let value = if signed {
-                        r.read_var_i32().map(|x| x as u32)
-                    } else {
-                        r.read_var_u32()
-                    };
-                    let (status, value, end) = match value {
-                        Ok(n) => (2, n, r.original_position()),
-                        Err(_) => (if width < 5 { 0 } else { 1 }, 0, 0),
-                    };
-                    println!("i {} {} {status} {value} {end}", signed as u8, hex(&xs));
+                    if width == 1 && pad != 128 {
+                        continue;
+                    }
+                    extended::integer(signed, &xs);
                 }
             }
         }

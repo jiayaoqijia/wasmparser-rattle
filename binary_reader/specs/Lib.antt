@@ -1,0 +1,79 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.names.specs as names
+use Rattle.wide.specs as wide
+use Rattle.control.specs as ops
+
+abbrev pub State : Type 0
+State = wire.Bytes × ℕ
+
+abbrev pub optional_max : wire.Bytes → ℕ → ℕ → Option (Option ℕ × ℕ)
+optional_max xs i flags =
+    cond (eqb (flags % 2) 0) (Some (None, i))
+    (elim (wide.number xs i false) [
+      | None ↦ None
+      | Some r ↦ Some (Some r.0, r.1)
+    ])
+
+abbrev pub page : wire.Bytes → ℕ → ℕ → Option (Option ℕ × ℕ)
+page xs i flags =
+    cond (ltb flags 8) (Some (None, i))
+    (elim (wire.number xs i false) [
+      | None ↦ None
+      | Some r ↦ cond (ltb r.0 64) (Some (Some r.0, r.1)) None
+    ])
+
+-- Flag bits in increasing order mean maximum, shared, memory64, custom page size.
+abbrev pub Memory : Type 0
+Memory = ℕ × ℕ × Option ℕ × Option ℕ
+
+abbrev pub memory : wire.Bytes → ℕ → Option (Memory × ℕ)
+memory xs i =
+    let flags = get_or xs i 0 in
+    cond (ltb i (length xs) && ltb flags 16)
+    (elim (wide.number xs (i + 1) false) [
+      | None ↦ None
+      | Some a ↦ elim (optional_max xs a.1 flags) [
+          | None ↦ None
+          | Some b ↦ elim (page xs b.1 flags) [
+              | None ↦ None
+              | Some c ↦ Some ((flags, a.0, b.0, c.0), c.1)
+            ]
+        ]
+    ]) None
+
+abbrev pub field : State → ℕ → Option wire.Bytes × State
+field s n = cond (leb (s.1 + n) (length s.0))
+    (Some (take n (drop s.1 s.0)), (s.0, s.1 + n)) (None, s)
+
+abbrev pub name : State → Option wire.Bytes × State
+name s = elim (names.read s.0 s.1) [
+  | None ↦ (None, s)
+  | Some r ↦ (Some (take (r.1 - r.0) (drop r.0 s.0)), (s.0, r.1))
+]
+
+abbrev pub numeric : State → Bool → Bool → Option ℕ × State
+numeric s long signed =
+    let n = cond long (wide.number s.0 s.1 signed) (wire.number s.0 s.1 signed) in
+    elim n [
+      | None ↦ (None, s)
+      | Some r ↦ (Some r.0, (s.0, r.1))
+    ]
+
+abbrev pub instruction : State → Option (ℕ × ℕ) × State
+instruction s = elim (ops.read s.0 s.1) [
+  | None ↦ (None, s)
+  | Some r ↦ (Some (r.0, r.1), (s.0, r.2))
+]
+
+abbrev pub limits : State → Option Memory × State
+limits s = elim (memory s.0 s.1) [
+  | None ↦ (None, s)
+  | Some r ↦ (Some r.0, (s.0, r.1))
+]

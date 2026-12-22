@@ -1,0 +1,131 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or, get_elem?
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.section_reader.specs as sections
+use Rattle.operators.specs as ops
+
+-- Local groups are kept compressed. An immediate index sees parameters first.
+abbrev pub groups : wire.Bytes → wire.Bytes → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+groups [] _ pos n total = cond (eqb n 0) (Some (total, pos)) None
+groups (_ ∷ fs) xs pos n total =
+    cond (eqb n 0) (Some (total, pos))
+    (elim (sections.local_group xs pos) [
+      | None ↦ None
+      | Some g ↦ cond (eqb g.1 127 && leb (total + g.0) 50000)
+        (groups fs xs g.2 (n - 1) (total + g.0)) None
+    ])
+
+abbrev pub locals : wire.Bytes → ℕ → Option (ℕ × ℕ)
+locals xs params =
+    cond (leb params 50000)
+    (elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ groups xs xs n.1 n.0 params
+    ]) None
+
+-- Direct block types. An empty block returns zero, i32 returns one.
+abbrev pub read : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+read xs pos =
+    let op = get_or xs pos 0 in
+    let t = get_or xs (pos + 1) 0 in
+    cond (leb 2 op && leb op 4)
+      (cond (eqb t 64 || eqb t 127) (Some (op, t, pos + 2)) None)
+      (ops.read xs pos)
+
+abbrev pub Sigs : Type 0
+Sigs = List (ℕ × ℕ)
+-- Known i32 operands above the current frame height. A dead frame also
+-- supplies polymorphic operands below this known prefix.
+abbrev pub Depth : Type 0
+Depth = ℕ × Bool
+
+abbrev pub apply : Depth → ℕ → ℕ → Option Depth
+apply d need give =
+    let after = d.0 - need + give in
+    cond ((d.1 || leb need d.0) && ltb after (2 ^ 64)) (Some (after, d.1)) None
+
+abbrev pub effect : Sigs → ℕ → Depth → ℕ → ℕ → Option Depth
+effect funcs count d op imm =
+    let ty = get_or funcs imm (0, 0) in
+    cond (eqb op 16) (cond (ltb imm (length funcs)) (apply d ty.0 ty.1) None)
+    (cond (eqb op 1) (Some d)
+    (cond (eqb op 65 || (eqb op 32 && ltb imm count)) (apply d 0 1)
+    (cond (eqb op 26 || (eqb op 33 && ltb imm count)) (apply d 1 0)
+    (cond (eqb op 69 || (leb 103 op && leb op 105) || eqb op 192 || eqb op 193 ||
+           (eqb op 34 && ltb imm count)) (apply d 1 1)
+    (cond ((leb 70 op && leb op 79) || (leb 106 op && leb op 120)) (apply d 2 1)
+    (cond (eqb op 27) (apply d 3 1) None))))))
+
+-- Each frame saves its opening opcode, result arity, and enclosing depth.
+abbrev pub Frame : Type 0
+Frame = ℕ × ℕ × Depth
+abbrev pub Stack : Type 0
+Stack = List Frame
+abbrev pub fits : Depth → ℕ → Bool
+fits d arity = eqb d.0 arity || (d.1 && leb d.0 arity)
+
+abbrev pub jump : Stack → ℕ → Depth → ℕ → Bool → Option Depth
+jump stack results d label conditional =
+    let n = length stack in
+    let target = get_or stack (n - label - 1) (0, 0, (0, false)) in
+    let need = cond (eqb label n) results (cond (eqb target.0 3) 0 target.1) in
+    cond (ltb n label) None
+    (cond conditional (cond (ltb (need + 1) (2 ^ 64)) (apply d (need + 1) need) None)
+        (cond (d.1 || leb need d.0) (Some (0, true)) None))
+
+abbrev pub open_frame : Stack → Depth → ℕ → ℕ → Stack × Option Depth
+open_frame stack d op imm =
+    elim (apply d (cond (eqb op 4) 1 0) 0) [
+      | None ↦ (stack, None)
+      | Some parent ↦ (stack ++ [ (op, cond (eqb imm 64) 0 1, parent) ], Some (0, false))
+    ]
+
+abbrev pub close_frame : Stack → Depth → Bool → Stack × Option Depth
+close_frame stack d otherwise =
+    let n = length stack - 1 in
+    let rest = take n stack in
+    elim (get_elem? stack n) [
+      | None ↦ (rest, None)
+      | Some f ↦ cond (not (fits d f.1)) (rest, None)
+        (cond otherwise
+            (cond (eqb f.0 4) (rest ++ [ (5, f.1, f.2) ], Some (0, false)) (rest, None))
+            (cond (eqb f.0 4 && ltb 0 f.1) (rest, None) (rest, apply f.2 0 f.1)))
+    ]
+
+abbrev pub step : Sigs → ℕ → ℕ → Stack → Depth → ℕ → ℕ → Stack × Option Depth
+step funcs count results stack d op imm =
+    cond (leb 2 op && leb op 4) (open_frame stack d op imm)
+    (cond (eqb op 5 || eqb op 11) (close_frame stack d (eqb op 5))
+    (cond (eqb op 0) (stack, Some (0, true))
+    (cond (eqb op 15) (stack, jump stack results d (length stack) false)
+    (cond (eqb op 12 || eqb op 13) (stack, jump stack results d imm (eqb op 13))
+        (stack, effect funcs count d op imm)))))
+
+abbrev pub run : wire.Bytes → wire.Bytes → Sigs → ℕ → ℕ → ℕ → Stack → Depth → Bool
+run [] _ _ _ _ _ _ _ = false
+run (_ ∷ fs) xs funcs count results pos stack d =
+    elim (read xs pos) [
+      | None ↦ false
+      | Some p ↦
+        let t = step funcs count results stack d p.0 p.1 in
+        cond (eqb p.0 11 && eqb (length stack) 0) (fits d results && eqb p.2 (length xs))
+        (elim t.1 [
+           | None ↦ false
+           | Some next ↦ run fs xs funcs count results p.2 t.0 next
+        ])
+    ]
+
+abbrev pub check : wire.Bytes → Sigs → ℕ → ℕ → ℕ → Bool
+check xs funcs count results start = run xs xs funcs count results start [] (0, false)
+
+abbrev pub validate : wire.Bytes → Sigs → ℕ → ℕ → Bool
+validate xs funcs params results =
+    leb (length xs) 7654321 && elim (locals xs params) [
+      | None ↦ false
+      | Some l ↦ check xs funcs l.0 results l.1
+    ]

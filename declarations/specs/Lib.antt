@@ -1,0 +1,81 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+from Rattle.core.specs.Traits.Cmp use list_eq
+use Rattle.wasm_binary.specs as wire
+use Rattle.section_reader.specs as sections
+
+abbrev pub Sigs : Type 0
+Sigs = List (ℕ × ℕ)
+
+abbrev pub done : wire.Bytes → ℕ → ℕ → Sigs → Option Sigs
+done xs i n out = cond (eqb i (length xs) && eqb n 0) (Some out) None
+
+abbrev pub types_run : wire.Bytes → wire.Bytes → ℕ → ℕ → Sigs → Option Sigs
+types_run [] xs i n out = done xs i n out
+types_run (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (done xs i n out)
+    (elim (sections.signature xs i true) [
+      | None ↦ None
+      | Some r ↦ types_run fs xs r.3 (n - 1) (out ++ [ (r.1 - r.0, r.3 - r.2) ])
+    ])
+
+abbrev pub types : wire.Bytes → Option Sigs
+types xs =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb n.0 1000000) (types_run xs xs n.1 n.0 []) None
+    ]
+
+abbrev pub index : wire.Bytes → ℕ → Bool → Option (ℕ × ℕ)
+index xs i imported =
+    cond imported
+    (elim (sections.function_import xs i) [
+      | None ↦ None
+      | Some r ↦ Some (r.4, r.5)
+    ]) (wire.number xs i false)
+
+abbrev pub funcs_run : wire.Bytes → wire.Bytes → Sigs → Bool → ℕ → ℕ → Sigs → Option Sigs
+funcs_run [] xs _ _ i n out = done xs i n out
+funcs_run (_ ∷ fs) xs tys imported i n out =
+    cond (eqb n 0) (done xs i n out)
+    (elim (index xs i imported) [
+      | None ↦ None
+      | Some r ↦ cond (ltb r.0 (length tys))
+        (funcs_run fs xs tys imported r.1 (n - 1) (out ++ [ get_or tys r.0 (0, 0) ])) None
+    ])
+
+abbrev pub funcs : wire.Bytes → Sigs → Bool → Sigs → Option Sigs
+funcs xs tys imported init =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (length init + n.0) 1000000)
+        (funcs_run xs xs tys imported n.1 n.0 init) None
+    ]
+
+abbrev pub unique : List wire.Bytes → wire.Bytes → Bool
+unique [] _ = true
+unique (x ∷ xs) name = not (list_eq eqb x name) && unique xs name
+
+abbrev pub exports_run : wire.Bytes → wire.Bytes → ℕ → ℕ → ℕ → List wire.Bytes → Bool
+exports_run [] xs _ i n _ = eqb i (length xs) && eqb n 0
+exports_run (_ ∷ fs) xs count i n names =
+    cond (eqb n 0) (eqb i (length xs))
+    (elim (sections.export xs i) [
+      | None ↦ false
+      | Some r ↦
+        let key = take (r.1 - r.0) (drop r.0 xs) in
+        eqb r.2 0 && ltb r.3 count && unique names key &&
+            exports_run fs xs count r.4 (n - 1) (names ++ [ key ])
+    ])
+
+abbrev pub exports : wire.Bytes → ℕ → Bool
+exports xs count =
+    elim (wire.number xs 0 false) [
+      | None ↦ false
+      | Some n ↦ leb n.0 4096 && exports_run xs xs count n.1 n.0 []
+    ]

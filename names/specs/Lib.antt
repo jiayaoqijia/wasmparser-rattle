@@ -1,0 +1,37 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+
+-- Remaining continuation count and inclusive bounds on the next byte.
+abbrev pub State : Type 0
+State = ℕ × ℕ × ℕ
+
+abbrev pub lead : ℕ → State
+lead x =
+    cond (ltb x 128) (0, 0, 0)
+    (cond (ltb x 194) (4, 0, 0)
+    (cond (ltb x 224) (1, 128, 191)
+    (cond (ltb x 240) (2, cond (eqb x 224) 160 128, cond (eqb x 237) 159 191)
+    (cond (ltb x 245) (3, cond (eqb x 240) 144 128, cond (eqb x 244) 143 191)
+         (4, 0, 0)))))
+
+abbrev pub next : State → ℕ → State
+next s b = cond (eqb s.0 0) (lead b)
+    (cond (ltb s.0 4 && leb s.1 b && leb b s.2) (s.0 - 1, 128, 191) (4, 0, 0))
+
+abbrev pub valid : State → wire.Bytes → Bool
+valid s [] = eqb s.0 0
+valid s (b ∷ bs) = valid (next s b) bs
+
+abbrev pub read : wire.Bytes → ℕ → Option (ℕ × ℕ)
+read xs i =
+    elim (wire.block xs i) [
+      | None ↦ None
+      | Some r ↦ cond (leb (r.1 - r.0) 100000 && valid (0, 0, 0) (take (r.1 - r.0) (drop r.0 xs)))
+        (Some r) None
+    ]

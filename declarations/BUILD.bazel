@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "declarations",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//wasm_binary",
+        "//section_reader",
+    ],
+)

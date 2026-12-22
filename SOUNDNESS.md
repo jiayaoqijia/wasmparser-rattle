@@ -26,16 +26,48 @@ compiler, standard library contracts and the target's execution assumptions. See
    the one supported function type. Each encoded body is checked inside its own slice. The loop tracks
    the remaining bodies and requires the entire vector to be consumed.
 
+5. [64-bit integers](wide/specs/Lib.antt) have at most ten groups. The last group contributes bit 63.
+   Unsigned values admit 0 or 1 in that byte. Signed values admit 0 or 127. The
+   [borrowed cursor](binary_reader/specs/Lib.antt) preserves its slice throughout and changes its position
+   only on a successful read. The memory reader interprets flags, limits and the optional page size.
+6. [UTF-8](names/specs/Lib.antt) is a state machine with a remaining byte count and lower and upper
+   continuation bounds. In particular, E0, ED, F0 and F4 have narrower second-byte ranges. An incomplete
+   sequence at end of input fails. [Entry readers](section_reader/specs/Lib.antt) check lengths and
+   return half-open ranges. Their contracts include progress and upper bounds for successful reads.
+7. [Module parsing](module_reader/specs/Lib.antt) wraps the envelope state with a section rank, a pending
+   function count and an optional pending data count. It inspects the prefix before parsing the envelope,
+   so a truncated length-prefixed code item waits for more data before comparing budgets. The state
+   transition commits a candidate only after checking the section. Separate clauses cover range bounds,
+   failure atomicity, function/code count agreement, body accounting and the end checks.
+8. [Declarations](declarations/specs/Lib.antt) resolve function type indices against the all-i32 type
+   table. Export names are compared as byte lists. Each vector loop relates the remaining fuel, byte
+   cursor, unprocessed count and accumulated entries to the original decision. Fuel comes from the
+   input slice so no loop trusts an arbitrary declared count for its termination.
+9. [Structured control](control/specs/Lib.antt) tracks the number of i32 operands above a frame's base,
+   a flag for unreachable code and a stack of enclosing frames. A branch to a loop requires its zero
+   parameters, while a branch to a block or if requires the result count. Conditional branches consume
+   the condition and restore branch operands for fallthrough. An unreachable frame can satisfy a pop
+   from an empty local stack. Extra known values still have to match the ending height. Calls consult
+   the function table. The direct block-type subset admits only empty and single i32 results.
+10. [The extended validator](module_validation/specs/Lib.antt) consumes module parser events in order.
+    It tracks signature tables, the first unprocessed function body and the unread suffix. Imported
+    functions contribute entries without requiring bodies. Every defined function requires one body.
+    The final decision checks that all functions have been accounted for and no bytes remain.
+
 ## What the proofs do not establish
 
 The specifications describe this implementation's supported subset. No theorem connects those definitions to
 a mechanization of the WebAssembly specification or every behavior of Rust wasmparser. The
 [comparison generator](tests/oracle/src/main.rs) and [replay program](tests/vector_test/src/main.rs) are Rust
 test infrastructure. Their assertions, the pinned upstream implementation and file handling are outside the
-functional proofs. Integer comparisons check upstream acceptance, decoded values and positions. The distinction
-between a short and malformed integer is derived by the test generator from the available width on a rejected read.
-Operator positions and immediate values come from upstream. The replay reads the opcode byte at the upstream
-instruction start. Validation cases compare both the body and a complete module against the Rust validator.
-Fragmentation traces compare event shapes and consumed ranges on valid modules.
+functional proofs. The [example](example/src/main.rt) exercises the API with runtime assertions.
+Integer comparisons check upstream acceptance, decoded values and positions. The generator inspects
+upstream error messages and offsets to distinguish incomplete and malformed integers. Operator positions
+and immediate values come from upstream. The opcode field is the byte at the upstream instruction start.
+The original validation cases compare body and module decisions to the upstream module validator. The
+[extended oracle](tests/oracle/src/extended.rs) adds module decisions, field reads, independent instructions
+and prefix traces. Traces compare event classes and ranges through End, error or a request for more data.
+The error text and number of bytes requested are outside the event model. A failed cursor read is atomic
+by design even where an upstream reader would have already advanced.
 
 No general equivalence under arbitrary rechunking, runtime bound, allocation guarantee or independent audit is claimed.

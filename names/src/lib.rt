@@ -1,0 +1,47 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn lead(x: u8) -> (u8, u8, u8)
+    ensures { result ≡ specs.lead x }
+{
+    if x < 128 { return (0, 0, 0); }
+    if x < 194 { return (4, 0, 0); }
+    if x < 224 { return (1, 128, 191); }
+    if x < 240 { return (2, if x == 224 { 160 } else { 128 }, if x == 237 { 159 } else { 191 }); }
+    if x < 245 { return (3, if x == 240 { 144 } else { 128 }, if x == 244 { 143 } else { 191 }); }
+    (4, 0, 0)
+}
+
+fn next(s: (u8, u8, u8), b: u8) -> (u8, u8, u8)
+    ensures { result ≡ specs.next s b }
+{
+    if s.0 == 0 { return lead(b); }
+    if s.0 >= 4 || b < s.1 || b > s.2 { return (4, 0, 0); }
+    (s.0 - 1, 128, 191)
+}
+
+/// Check a whole sequence, including the restricted second-byte ranges.
+pub fn utf8(xs: &[u8]) -> bool
+    ensures { result ≡ specs.valid (0, 0, 0) xs.now }
+{
+    let mut s = (0u8, 0u8, 0u8);
+    for &b in xs { s = next(s, b); }
+    s.0 == 0
+}
+
+/// Half-open range excluding the length prefix. The pinned reader limits
+/// names to 100,000 bytes. The end is also the next field's offset.
+pub fn read(xs: &[u8], i: usize) -> Option<(usize, usize)>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures bounds { (r : _) → result ≡ Some r → (i < r.0) × (r.0 ≤ r.1) × (r.1 ≤ length xs.now) }
+    ensures valid {
+        (r : _) → result ≡ Some r →
+            specs.valid (0, 0, 0) (take (r.1 - r.0) (drop r.0 xs.now)) ≡ true
+    }
+{
+    let (a, b) = wasm_binary::block(xs, i)?;
+    if b - a > 100000 || !utf8(xs.split_at(a).1.split_at(b - a).0) { return None; }
+    Some((a, b))
+}

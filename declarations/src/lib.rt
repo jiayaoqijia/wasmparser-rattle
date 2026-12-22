@@ -1,0 +1,118 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Sig = (usize, usize);
+
+fn types_run(xs: &[u8], start: usize, count: u32) -> Option<Vec<Sig>>
+    ensures { result ≡ specs.types_run xs.now xs.now start count [] }
+{
+    let mut i = start;
+    let mut n = count;
+    let mut out = Vec::new();
+    for &fuel in xs {
+        if n == 0 {
+            if i != xs.len() { return None; }
+            return Some(out);
+        }
+        let (a, b, c, d) = section_reader::signature(xs, i, true)?;
+        out.push((b - a, d - c));
+        i = d;
+        n -= 1;
+    }
+    if i == xs.len() && n == 0 { Some(out) } else { None }
+}
+
+/// Decode an entire type section of i32 signatures into (parameter, result) counts.
+pub fn types(xs: &[u8]) -> Option<Vec<(usize, usize)>>
+    ensures { result ≡ specs.types xs.now }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if count > 1000000 { return None; }
+    types_run(xs, start, count)
+}
+
+fn index(xs: &[u8], i: usize, imported: bool) -> Option<(u32, usize)>
+    ensures { result ≡ specs.index xs.now i imported }
+{
+    if imported {
+        let r = section_reader::function_import(xs, i)?;
+        return Some((r.4, r.5));
+    }
+    wasm_binary::number(xs, i, false)
+}
+
+fn funcs_run(xs: &[u8], tys: &[Sig], imported: bool, start: usize, count: u32,
+             init: Vec<Sig>) -> Option<Vec<Sig>>
+    ensures { result ≡ specs.funcs_run xs.now xs.now tys.now imported start count init }
+{
+    let mut i = start;
+    let mut n = count;
+    let mut out = init;
+    for &fuel in xs {
+        if n == 0 {
+            if i != xs.len() { return None; }
+            return Some(out);
+        }
+        let (k, next) = index(xs, i, imported)?;
+        if k as usize >= tys.len() { return None; }
+        out.push(tys[k as usize]);
+        i = next;
+        n -= 1;
+    }
+    if i == xs.len() && n == 0 { Some(out) } else { None }
+}
+
+/// Resolve a function import or function section against the type table.
+/// Append in index order, passing the imported signatures as init for definitions.
+pub fn funcs(xs: &[u8], tys: &[(usize, usize)], imported: bool,
+             init: Vec<(usize, usize)>) -> Option<Vec<(usize, usize)>>
+    ensures { result ≡ specs.funcs xs.now tys.now imported init }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if init.len() > 1000000 || count as usize > 1000000 - init.len() { return None; }
+    funcs_run(xs, tys, imported, start, count, init)
+}
+
+fn unique(names: &[Vec<u8>], name: &[u8]) -> bool
+    ensures { result ≡ specs.unique names.now name.now }
+{
+    for key in names {
+        if key.as_slice() == name { return false; }
+    }
+    true
+}
+
+fn exports_run(xs: &[u8], count: usize, start: usize, qty: u32) -> bool
+    ensures { result ≡ specs.exports_run xs.now xs.now count start qty [] }
+{
+    let mut names = Vec::new();
+    let mut i = start;
+    let mut n = qty;
+    for &fuel in xs {
+        if n == 0 { return i == xs.len(); }
+        let r = match section_reader::export(xs, i) {
+            None => return false,
+            Some(entry) => entry,
+        };
+        if r.2 != 0 || r.3 as usize >= count { return false; }
+        let key = xs.split_at(r.0).1.split_at(r.1 - r.0).0;
+        if !unique(names.as_slice(), key) { return false; }
+        names.push(key.to_vec());
+        i = r.4;
+        n -= 1;
+    }
+    i == xs.len() && n == 0
+}
+
+/// Function exports only. Check unique names and valid function indices.
+/// Cap at 4096 because duplicate detection scans the preceding names.
+pub fn exports(xs: &[u8], count: usize) -> bool
+    ensures { result ≡ specs.exports xs.now count }
+{
+    match wasm_binary::number(xs, 0, false) {
+        None => false,
+        Some((n, start)) => n <= 4096 && exports_run(xs, count, start, n),
+    }
+}

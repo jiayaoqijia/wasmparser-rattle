@@ -1,0 +1,127 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use std::marker::Model;
+
+fn optional_max(xs: &[u8], i: usize, flags: u8) -> Option<(Option<u64>, usize)>
+    ensures exact { result ≡ specs.optional_max xs.now i flags }
+    ensures bounds { (r : _) → result ≡ Some r → i ≤ length xs.now → (i ≤ r.1) × (r.1 ≤ length xs.now) }
+{
+    if flags % 2 == 0 { return Some((None, i)); }
+    let (max, end) = wide::number(xs, i, false)?;
+    Some((Some(max), end))
+}
+
+fn page(xs: &[u8], i: usize, flags: u8) -> Option<(Option<u32>, usize)>
+    ensures exact { result ≡ specs.page xs.now i flags }
+    ensures bounds { (r : _) → result ≡ Some r → i ≤ length xs.now → (i ≤ r.1) × (r.1 ≤ length xs.now) }
+{
+    if flags < 8 { return Some((None, i)); }
+    let (size, end) = wasm_binary::number(xs, i, false)?;
+    if size >= 64 { return None; }
+    Some((Some(size), end))
+}
+
+pub type Memory = (u8, u64, Option<u64>, Option<u32>);
+
+/// Memory type with 64-bit limit decoding enabled. Returns raw flags,
+/// initial pages, optional maximum, optional page size log2 and next offset.
+/// This decodes the fields without imposing validation policy on the limits.
+pub fn memory(xs: &[u8], i: usize) -> Option<(Memory, usize)>
+    ensures exact { result ≡ specs.memory xs.now i }
+    ensures bounds { (r : _) → result ≡ Some r → (i < r.1) × (r.1 ≤ length xs.now) }
+{
+    if i >= xs.len() || xs[i] >= 16 { return None; }
+    let flags = xs[i];
+    let (min, p) = wide::number(xs, i + 1, false)?;
+    let (max, q) = optional_max(xs, p, flags)?;
+    let (size, end) = page(xs, q, flags)?;
+    Some(((flags, min, max, size), end))
+}
+
+/// Borrow one field sequence. Reads commit the position only on success.
+#[derive(Clone, Copy)]
+pub struct BinaryReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Model for BinaryReader<'a> {
+    ghost Value = { specs.State };
+    ghost BinaryReader = { λ buf pos. (buf.now, pos) };
+}
+
+impl<'a> BinaryReader<'a> {
+    pub fn new(buf: &'a [u8]) -> Self
+        ensures { result ≡ (buf.now, 0) }
+    { Self { buf, pos: 0 } }
+
+    pub fn position(&self) -> usize
+        ensures { result ≡ self.now.1 }
+    { self.pos }
+
+    pub fn eof(&self) -> bool
+        ensures { result ≡ eqb self.now.1 (length self.now.0) }
+    { self.pos == self.buf.len() }
+
+    pub fn read_bytes(&mut self, n: usize) -> Option<&'a [u8]>
+        ensures exact {
+            ((elim result [ None ↦ None | Some r ↦ Some r.now ]), self.new) ≡ specs.field self.old n
+        }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        if self.pos > self.buf.len() || n > self.buf.len() - self.pos { return None; }
+        let start = self.pos;
+        self.pos += n;
+        Some(self.buf.split_at(start).1.split_at(n).0)
+    }
+
+    pub fn read_name(&mut self) -> Option<&'a [u8]>
+        ensures exact {
+            ((elim result [ None ↦ None | Some r ↦ Some r.now ]), self.new) ≡ specs.name self.old
+        }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (a, b) = names::read(self.buf, self.pos)?;
+        self.pos = b;
+        Some(self.buf.split_at(a).1.split_at(b - a).0)
+    }
+
+    pub fn read32(&mut self, signed: bool) -> Option<u32>
+        ensures exact { (result, self.new) ≡ specs.numeric self.old false signed }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (v, end) = wasm_binary::number(self.buf, self.pos, signed)?;
+        self.pos = end;
+        Some(v)
+    }
+
+    pub fn read64(&mut self, signed: bool) -> Option<u64>
+        ensures exact { (result, self.new) ≡ specs.numeric self.old true signed }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (v, end) = wide::number(self.buf, self.pos, signed)?;
+        self.pos = end;
+        Some(v)
+    }
+
+    pub fn read_operator(&mut self) -> Option<(u8, u32)>
+        ensures exact { (result, self.new) ≡ specs.instruction self.old }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (op, imm, end) = control::read(self.buf, self.pos)?;
+        self.pos = end;
+        Some((op, imm))
+    }
+
+    pub fn read_memory(&mut self) -> Option<Memory>
+        ensures exact { (result, self.new) ≡ specs.limits self.old }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (mem, end) = memory(self.buf, self.pos)?;
+        self.pos = end;
+        Some(mem)
+    }
+}

@@ -2,16 +2,17 @@
 
 <img src="docs/logo.svg" width="88" alt="Section reader">
 
-**Partial, private research port.** This reads WebAssembly core module envelopes, individual function bodies
-and selected operators. Module validation covers only a straight-line i32 fragment. Most section contents remain
-opaque. No component support. Unaudited and unsuitable for production.
+**Partial, private research port.** Parse a WebAssembly core module a chunk at a time, inspect its
+declarations and instructions, or check a function-only i32 module. Validation supports multiple functions,
+calls and structured control. Most proposals and the component model remain outside the profile.
+Unaudited and unsuitable for production.
 
 The upstream reference is [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
 The public APIs below are specific to this port.
 
 ## Incremental parsing
 
-Create one `wasmparser::Parser::new()` per module. Call `parse(&mut self, xs, eof)` with the unread suffix and
+Create one `module_reader::Parser::new()` per module. Call `parse(&mut self, xs, eof)` with the unread suffix and
 a flag indicating whether the whole input has arrived. The output tuple is
 `(kind, section_id, start, consumed, function_count, code_bytes_remaining)`.
 Offsets are relative to this call. A payload occupies `xs[start..consumed]`.
@@ -40,7 +41,52 @@ stateDiagram-v2
     Sections --> [*]: EOF
 ```
 
-## Other APIs
+The parser rejects duplicate or out-of-order standard sections. It reads each section's vector count
+or singleton field, validates custom section names, and checks function/code and data count consistency.
+Unknown section IDs 14 through 127 remain opaque. Successful parsing alone says little about individual
+section entries or the types of instructions.
+
+For envelope-only access, `wasmparser::Parser` keeps the same tuple convention. It skips these semantic
+checks and returns an error as soon as it knows a code item cannot fit. For example, given the code
+section bytes `0a 01 80` and more input expected, the envelope reader rejects the incomplete count
+while the module reader waits for another byte. The module reader rejects a wrong magic number after
+four bytes. The envelope reader waits for eight.
+
+## Inspecting payloads
+
+[The example](example/src/main.rt) inspects a function exported as `answer` and reads its constant
+without executing any WebAssembly. Field indices are byte offsets in the slice supplied to each reader.
+
+| API | Output |
+|---|---|
+| `binary_reader::BinaryReader::new(xs)` | Borrowed cursor. Read bytes, UTF-8 names, signed or unsigned integer bits, memory types and selected operators. A failed read preserves the cursor. |
+| `wide::read64(xs, i, signed)` | Status, 64-bit pattern and next index, with the same status convention as `read32`. |
+| `binary_reader::memory(xs, i)` | Raw flags, initial and optional maximum pages, optional page size exponent and next offset. Reads 64-bit limits. Applies no validation policy to those limits. |
+| `names::read(xs, i)` | Half-open range of a length-prefixed, valid UTF-8 name of at most 100,000 bytes. |
+| `section_reader::signature(xs, i, only)` | Parameter and result ranges for function types with i32, i64, f32, f64 or v128 fields. Set `only` for i32. |
+| `section_reader::local_group(xs, i)` | Count, value type and next offset of one numeric local declaration. |
+| `section_reader::function_import(xs, i)` | Module and field name ranges, type index and next offset of a single function import. |
+| `section_reader::export(xs, i)` | Name range, kind, index and next offset. Supports function, table, memory, global and tag exports. |
+| `declarations::{types, funcs, exports}` | Decode all-i32 types, resolve function indices in declaration order and check function exports. |
+| `control::read(xs, i)` | Extends `operators::read` with block, loop and if, with empty or i32 direct block types. |
+
+## Checking a module
+
+`module_validation::validate(xs)` accepts the core version 1 header and a sequence of supported sections.
+Custom sections can appear between standard sections. It handles type, import, function, export, start and
+code sections. Imports and exports must refer to functions. Start must name a function with no arguments
+or results. The checker resolves each call against a table of imported and defined signatures.
+Padded LEB counts and indices are allowed. The profile limits types and functions to one million each,
+parameters and results to 1,000 each per signature, exports to 4,096, and each body to 7,654,321 bytes.
+
+`control::validate(body, funcs, params, results)` checks a complete body with i32 parameters, local
+groups and results. Pass a slice of (parameter count, result count) pairs in function index order.
+The checker limits locals including parameters to 50,000. It accepts local reads and writes, i32
+constants, comparisons, arithmetic, rotations, sign extension, drop, untyped select, direct calls,
+nop, unreachable, block, loop, if, else, end, br, br_if and return. Block signatures have no parameters
+and return either nothing or one i32. Unsupported forms return false.
+
+## Original lower-level APIs
 
 - `wasm_binary::read32(xs, i, signed)` returns a status, 32 bits and the first unread index. Status 0 means
   incomplete, 1 malformed and 2 complete. Signed values use two's complement. The number reader accepts padded
@@ -65,15 +111,16 @@ Agreement with upstream and the WebAssembly standard is tested on the listed fix
 
 | Area | Machine-checked behavior | Comparison with Rust |
 |---|---|---|
-| [Integer reader](wasm_binary/specs/Lib.antt) | Exact result, fifth-byte restrictions, progress and bounds | 7,680 inputs |
-| [Parser](wasmparser/specs/Lib.antt) | Exact event and state, payload bounds, unchanged state on incomplete or invalid input, body accounting | 40 traces and 4,458 calls |
-| [Instructions](operators/specs/Lib.antt) | Exact read and progress, restricted i32 stack effects and acceptance | 733 reads |
-| [Module validation](validation/specs/Lib.antt) | Exact fragment grammar, counts and body validation | 1,175 module and body cases |
+| [Integer readers](wasm_binary/specs/Lib.antt) and [wide values](wide/specs/Lib.antt) | Exact bit patterns, final-byte restrictions, progress and bounds | 9,216 narrow and 14,336 wide |
+| [Envelope](wasmparser/specs/Lib.antt) and [module parser](module_reader/specs/Lib.antt) | Exact event and state, bounds, failure atomicity, body accounting and count checks | 40 delivery schedules with 4,458 calls and 1,764 prefix traces with 4,658 calls |
+| [Fields](binary_reader/specs/Lib.antt), [names](names/specs/Lib.antt) and [declarations](section_reader/specs/Lib.antt) | Cursor transitions, name byte classes, section entry layouts and bounds | 6,370 typed reads and 656 memory types |
+| [Instructions](operators/specs/Lib.antt) and [control](control/specs/Lib.antt) | Exact reads, frame stack transitions and body acceptance | 733 reads from accepted bodies and 231 standalone cases |
+| [Original validator](validation/specs/Lib.antt) and [extended profile](module_validation/specs/Lib.antt) | Exact decisions for the specified grammars and [declaration checks](declarations/specs/Lib.antt) | 1,175 original checks and 1,922 extended module cases |
 
-The peer driver generates both accepted and rejected cases with the pinned Rust dependency. The 9,628 records
-also exercise one-byte delivery, a multi-byte body length, 128 functions, and an opaque custom section.
-Additional boundary checks exercise replay of short input, budget violations, corrupt headers and truncations.
-No benchmark or independent audit has been completed.
+The pinned oracle generates 36,443 comparison records. These include repeats, accepted and rejected
+modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
+branch depths, mismatched results, duplicate exports and unreachable code. Additional assertions
+exercise retained cursors and out-of-range input. No benchmark or independent audit has been completed.
 
 ## Quickstart
 
@@ -81,20 +128,22 @@ Use x86-64 Linux with AVX2, Bazel 9.3.1, Rust 1.97 and a built
 [Rattle checkout](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
 beside this checkout. From this directory run
 
-```sh
+```bash
 set -eu
+bazel build //...
+bazel-bin/example/example
 mkdir -p build
 cargo run --locked --manifest-path tests/oracle/Cargo.toml > build/vectors
-bazel build //...
 bazel-bin/tests/vector_test/vector_test build/vectors
 ```
 
 ## Missing coverage
 
-The framing parser does not check section ordering, uniqueness, names, section internals, cross-references or
-general validation. It can report End for an invalid module. The validator does not support general type
-signatures, extra locals, imports, exports, calls, structured control, globals, memory, tables, exceptions, SIMD,
-components or configurable proposals. Error locations and upstream API compatibility remain open.
+The extended validator omits non-i32 values, memory operations and declarations, globals, tables,
+data and element segments, indirect calls, branch tables, typed select, indexed block types, exceptions,
+SIMD, components and configurable proposals. Some of these have field readers. The module reader
+can still reach End on an invalid module. Errors lack upstream locations and need-more-data hints.
+The APIs and limits differ from Rust. Full conformance testing and independent review remain open.
 
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Skill](skills/wasmparser-rattle/SKILL.md) ·
 [GPL-3.0-only](LICENSE) · [Third-party material](THIRD_PARTY.md)
