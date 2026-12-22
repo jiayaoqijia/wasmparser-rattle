@@ -18,6 +18,12 @@ that allocating such a memory is valid or affordable. Proofs cover arithmetic, i
 successful integer and operator reads, and the stated transitions. They do not cover process resource exhaustion,
 compiler defects, external code or suitability as a sandbox.
 
+The table profile validates declarations and instructions without allocating a WebAssembly table or
+executing any code. It cannot establish successful initialization, a non-null slot or the dynamic type
+of a callee. The raw branch reader collects target depths. Checking many targets with long signatures
+can require substantial CPU time and temporary allocations. Enforce separate limits on module size,
+function body size, CPU and memory before using any reader.
+
 Test the executables with the intended process limits. On the Linux test guest a 256 MiB virtual
 address-space cap caused both the example and a separate one-result call probe to terminate with
 SIGSEGV before printing a result. The writable ELF load segment alone requested 0x10020000 bytes
@@ -26,7 +32,7 @@ alone cannot predict virtual address requirements. A process signal is an execut
 Never interpret it as rejection of a module.
 
 Use the full module checker on externally supplied bytes. Standalone body and stack functions expect
-trusted context tables. Standalone memory and global section readers check the appended entries
+trusted context tables. Standalone memory, global and table section readers check the appended entries
 and assume a valid imported prefix. They do not revalidate arbitrary type vectors. Never treat a raw field read or
 an End event as proof of valid declarations. Reject unsupported sections in any broader application.
 

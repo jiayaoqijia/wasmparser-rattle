@@ -1,7 +1,7 @@
 {
   "name": "wasmparser-rattle",
   "version": "0.1.0",
-  "description": "Partial WebAssembly core binary readers and restricted scalar, memory and global validation in Rattle.",
+  "description": "Partial WebAssembly core binary readers and restricted scalar, memory, global and table validation in Rattle.",
   "author": { "name": "jiayaoqijia" },
   "license": "GPL-3.0-only"
 }

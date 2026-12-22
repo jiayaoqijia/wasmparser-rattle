@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "table_stack",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//fun_tables",
+        "//core_ops",
+        "//scalar_stack",
+        "//scalar_tables",
+    ],
+)

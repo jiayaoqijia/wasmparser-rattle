@@ -128,7 +128,83 @@ fn scalar_boundaries() {
     }
 }
 
+fn table_boundaries() {
+    assert_eq!(fun_tables::read(&[112, 0, 1], usize::MAX), None);
+    assert_eq!(fun_tables::limits(5, u64::MAX, Some(u64::MAX)), Some(126));
+    assert_eq!(fun_tables::limits(1, u32::MAX as u64, Some(1 << 32)), None);
+    let full = vec![(127, 112); 100000];
+    assert_eq!(fun_tables::tables(&[1, 112, 0, 0], full.clone()), None);
+    assert_eq!(fun_tables::tables(&[0], full).unwrap().len(), 100000);
+    assert_eq!(elements::item(&[210, 0, 11], 0, true, 112, 1), Some(3));
+    assert_eq!(elements::item(&[210, 0, 11], 0, true, 111, 1), None);
+    assert_eq!(
+        elements::item(&[210, 0, 11], usize::MAX, true, 112, 1),
+        None
+    );
+    assert_eq!(elements::item(&[0], 0, false, 112, 0), None);
+    assert_eq!(elements::read(&[0], usize::MAX, &[], &[], 1), None);
+    assert_eq!(table_ops::branches(&[1, 0], 0), None);
+    assert_eq!(
+        table_ops::branches(&[0, 129, 0, 255], 0),
+        Some((vec![], 1, 3))
+    );
+    assert_eq!(table_ops::read(&[17, 0, 0], usize::MAX), None);
+    assert_eq!(
+        table_externals::exports(&[1, 0, 1, 0], &[], 0, 0, 1, 999998),
+        Some(999999)
+    );
+    assert_eq!(
+        table_externals::exports(&[1, 0, 1, 0], &[], 0, 0, 1, 999999),
+        None
+    );
+    assert!(branch_table::accepts(&[0, 126], false, &[127, 126]));
+    assert!(branch_table::accepts(&[126], true, &[127, 126]));
+    assert!(!branch_table::accepts(&[127], true, &[127, 126]));
+    assert!(!branch_table::accepts(&[126], false, &[127, 126]));
+    assert_eq!(
+        table_stack::indirect(
+            vec![126, 127],
+            false,
+            &[(127, 112)],
+            &[(vec![126], vec![125])],
+            0,
+            0
+        ),
+        Some(vec![125])
+    );
+    assert_eq!(
+        table_stack::indirect(
+            vec![126, 127],
+            false,
+            &[(127, 111)],
+            &[(vec![126], vec![125])],
+            0,
+            0
+        ),
+        None
+    );
+    assert_eq!(
+        table_stack::indirect(vec![], true, &[(127, 112)], &[(vec![126], vec![125])], 1, 0),
+        None
+    );
+    assert!(table_control::validate(
+        &[0, 65, 1, 14, 0, 0, 11],
+        &[(vec![], vec![])],
+        &[0],
+        0,
+        &[],
+        &[],
+        0,
+        &[],
+        &[]
+    ));
+    assert!(!table_validation::validate(
+        b"\0asm\x01\0\0\0\x04\x04\x01\x70\x02\x00"
+    ));
+}
+
 fn core_boundaries() {
+    table_boundaries();
     // Prefixes supplied to standalone section readers must be trusted.
     assert_eq!(storage_sections::memories(&[0], vec![0]), Some(vec![0]));
     assert_eq!(
@@ -378,7 +454,8 @@ fn main() {
         return;
     }
     let file = std::fs::read_to_string(path).unwrap();
-    let mut counts = [0usize; 17];
+    let mut counts = [0usize; 21];
+    let mut accepted_tables = 0;
     let mut accepted_scalar = 0;
     let mut accepted_core = 0;
     let mut short_calls = 0;
@@ -437,6 +514,7 @@ fn main() {
                 assert_eq!(module_validation::validate(&bytes(f[3])), ok, "{line}");
                 assert_eq!(scalar_validation::validate(&bytes(f[3])), ok, "{line}");
                 assert_eq!(core_validation::validate(&bytes(f[3])), ok, "{line}");
+                assert_eq!(table_validation::validate(&bytes(f[3])), ok, "{line}");
                 counts[2] += 1;
             }
             "p" => {
@@ -494,6 +572,7 @@ fn main() {
                 valid += ok as usize;
                 assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
                 assert_eq!(core_validation::validate(&xs), ok, "{line}");
+                assert_eq!(table_validation::validate(&xs), ok, "{line}");
                 counts[7] += 1;
             }
             "w" => {
@@ -546,6 +625,7 @@ fn main() {
                 assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
                 accepted_scalar += ok as usize;
                 assert_eq!(core_validation::validate(&xs), ok, "{line}");
+                assert_eq!(table_validation::validate(&xs), ok, "{line}");
                 counts[10] += 1;
             }
             "y" => {
@@ -572,6 +652,7 @@ fn main() {
             "x" => {
                 let ok = f[1] == "1";
                 assert_eq!(core_validation::validate(&xs), ok, "{line}");
+                assert_eq!(table_validation::validate(&xs), ok, "{line}");
                 accepted_core += ok as usize;
                 counts[12] += 1;
             }
@@ -644,6 +725,75 @@ fn main() {
                 assert_eq!(r.position(), 1);
                 counts[16] += 1;
             }
+            "h" => {
+                let ok = f[1] == "1";
+                assert_eq!(table_validation::validate(&xs), ok, "{line}");
+                accepted_tables += ok as usize;
+                counts[17] += 1;
+            }
+            "a" => {
+                let high = if f[6] == "-" {
+                    None
+                } else {
+                    Some(f[6].parse().unwrap())
+                };
+                let want = (
+                    (f[3].parse().unwrap(), f[4].parse().unwrap()),
+                    f[5].parse().unwrap(),
+                    high,
+                    f[7].parse().unwrap(),
+                );
+                assert_eq!(fun_tables::read(&xs, 1), Some(want), "{line}");
+                assert_eq!(
+                    fun_tables::tables(&xs, vec![]),
+                    Some(vec![want.0]),
+                    "{line}"
+                );
+                counts[18] += 1;
+            }
+            "l" => {
+                let tables = [(127, 112), (126, 112), (127, 111), (126, 111)];
+                let table = if f[4] == "-" {
+                    None
+                } else {
+                    Some(f[4].parse().unwrap())
+                };
+                let want = (
+                    f[3].parse().unwrap(),
+                    table,
+                    f[5].parse().unwrap(),
+                    f[6].parse().unwrap(),
+                    f[7].parse().unwrap(),
+                    f[8].parse().unwrap(),
+                );
+                assert_eq!(
+                    elements::read(&xs, 1, &tables, &[], 1),
+                    Some(want),
+                    "{line}"
+                );
+                assert_eq!(
+                    elements::segments(&xs, &tables, &[], 1),
+                    Some(vec![want.2]),
+                    "{line}"
+                );
+                counts[19] += 1;
+            }
+            "u" => {
+                let want = if f[3] == "-" {
+                    None
+                } else {
+                    let r = (
+                        f[3].parse().unwrap(),
+                        f[4].parse().unwrap(),
+                        f[5].parse().unwrap(),
+                        f[6].parse().unwrap(),
+                        f[7].parse().unwrap(),
+                    );
+                    Some((r, f[8..].iter().map(|x| x.parse().unwrap()).collect()))
+                };
+                assert_eq!(table_ops::read(&xs, 1), want, "{line}");
+                counts[20] += 1;
+            }
             _ => panic!("bad record"),
         }
     }
@@ -651,19 +801,20 @@ fn main() {
         counts,
         [
             9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986, 10594, 3614, 8, 24,
-            2
+            2, 5523, 58, 36, 129
         ]
     );
     assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
     assert_eq!(accepted_scalar, 633);
     assert_eq!(accepted_core, 657);
+    assert_eq!(accepted_tables, 484);
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",
         counts.iter().sum::<usize>()
     );
     println!(
-        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types, scalar modules, scalar operators, core modules, memory operators, globals, data segments, expected profile exclusions. {accepted_core} accepted core modules. {accepted_scalar} accepted scalar modules. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
+        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types, scalar modules, scalar operators, core modules, memory operators, globals, data segments, expected profile exclusions, table modules, table types, element segments, table and branch instructions. {accepted_tables} accepted table modules. {accepted_core} accepted core modules. {accepted_scalar} accepted scalar modules. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
     );
 }
 

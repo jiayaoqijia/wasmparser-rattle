@@ -3,9 +3,10 @@
 <img src="docs/logo.svg" width="88" alt="Section reader">
 
 **Partial, private research port.** Parse a WebAssembly core module a chunk at a time, inspect its
-declarations and instructions, or check modules with scalar functions, memories, globals and data segments.
+declarations and instructions, or check modules with scalar functions, memories, globals and tables.
 The widest validator handles i32, i64, f32 and f64, multiple results, structured control, multi-memory
-and bulk memory. Tables, indirect calls, references and components remain outside the profile.
+and bulk memory. It checks indirect calls, table instructions, element segments and branch tables.
+Reference declarations in function signatures, SIMD and components remain outside the profile.
 Unaudited and unsuitable for production.
 
 The upstream reference is [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
@@ -57,6 +58,7 @@ four bytes. The envelope reader waits for eight.
 
 [The example](example/src/main.rt) inspects a function exported as `answer` and checks a second function
 that selects an i64 using an i32 condition. A third module loads an i32 at an immutable global offset.
+A fourth module uses an active element segment and an indirect call.
 The example checks these functions without executing them. Field indices are byte offsets in the supplied slice.
 
 | API | Output |
@@ -75,9 +77,41 @@ The example checks these functions without executing them. Field indices are byt
 | `scalar_ops::shape(op)` | Input type, operand count and output type for numeric opcodes 0x41 through 0xc4. Constants have no input and use zero for the input type. |
 | `scalar_tables::{types, funcs, locals}` | Parse parameter and result vectors, resolve indices and expand local groups in declaration order. |
 
+## Checking modules with tables
+
+Use `table_validation::validate(module)` for the widest profile. It extends the memory and global checker
+below. A function can use `call_indirect` through a nullable function table. For example, the bytes
+`11 02 01` refer to type index 2 and table index 1. The checker removes the slot index from the operand
+stack first, using the table's address type. It then checks the arguments and pushes the result types.
+The callee's signature comes from the type section. Validation says nothing about which function
+will occupy that slot or whether the call will trap.
+
+| API | Output |
+|---|---|
+| `fun_tables::read(xs, i)` | Address and reference type bytes, initial size, optional maximum and next offset |
+| `fun_tables::tables(xs, prefix)` | Declared tables appended to previously validated imports |
+| `elements::read(xs, i, tables, globals, funcs)` | Flags, optional active table index, reference type, item count, first item and first unread byte |
+| `elements::segments(xs, tables, globals, funcs)` | Element types in segment order, including passive and declared segments |
+| `table_ops::read(xs, i)` | Core instruction tuple and a vector of branch targets. For br_table, tuple field 2 is the default depth |
+| `table_externals::{imports, exports}` | Mixed declarations with a fourth index space for tables and a shared type-size budget |
+| `table_control::validate` | One function body given validated scalar, storage, table and element contexts |
+
+Table declarations use funcref (112) or externref (111), default null initialization and i32 (127)
+or i64 (126) addresses. Each limit must fit the address width. Shared tables are excluded. The profile
+allows up to 100,000 tables, 100,000 element segments and ten million items per segment. Each imported
+or exported table adds one to the aggregate type size. Active segments require the table's address
+type in the offset expression and its reference type in the element list. The segment reader handles
+all eight flag forms with function indices or single ref.null and ref.func expressions.
+
+Bodies can use table.get, table.set, table.size, table.grow, table.fill, table.copy, table.init,
+elem.drop, ref.null and ref.is_null. Reference operands may appear temporarily on the stack. Declared
+parameters, results, locals and globals remain numeric. An untyped select rejects references.
+A br_table consumes an i32 selector. Every listed depth must exist, have the default target's arity
+and accept the remaining operand suffix. Loop labels use the loop parameters. Other labels use results.
+
 ## Checking modules with memory and globals
 
-Use `core_validation::validate(module)` for the widest profile. It builds the declaration tables itself.
+Use `core_validation::validate(module)` for the table-free profile. It builds the declaration tables itself.
 In addition to the scalar functions below it checks memory, global, data count and data sections. Ordinary
 imports and exports may mix functions, globals and memories. Each kind has its own index space starting
 with imports. Export names must be unique across all three kinds.
@@ -211,10 +245,13 @@ The listed fixtures test agreement with the pinned Rust crate. See [SOUNDNESS.md
 | [Memory operations](core_ops/specs/Lib.antt) and [stack effects](core_effects/specs/Lib.antt) | Immediate fields, cursor bounds, alignment, address and value types | 3,614 operation reads |
 | [Storage](storage/specs/Lib.antt) and [sections](storage_sections/specs/Lib.antt) | Page limits, typed initializers and segment ranges | 8 global entries and 24 data segments |
 | [Imports and exports](core_externals/specs/Lib.antt) and [module validation](core_validation/specs/Lib.antt) | Mixed index spaces, charges and exact module decisions | 10,594 additional modules, 657 accepted by Rust |
+| [Tables](fun_tables/specs/Lib.antt) and [elements](elements/specs/Lib.antt) | Limits, reference and offset types, function indices and item ranges | 58 table types and 36 element segments |
+| [Instructions](table_ops/specs/Lib.antt), [stack](table_stack/specs/Lib.antt) and [branch tables](branch_table/specs/Lib.antt) | Immediates, label depths, stack effects and address widths | 129 additional instruction reads |
+| [External declarations](table_externals/specs/Lib.antt), [control](table_control/specs/Lib.antt) and [table validation](table_validation/specs/Lib.antt) | Index spaces, block transitions and module decisions | 5,523 additional modules, 484 accepted by Rust |
 
-The pinned oracle generates 66,526 records. Two capture expected differences for select with zero or two
+The pinned oracle generates 72,272 records. Two capture expected differences for select with zero or two
 result types. The upstream reader decodes these forms and validation rejects them. This port's readers
-reject them immediately without advancing. The other 66,524 records compare supported cases.
+reject them immediately without advancing. The other 72,270 records compare supported cases.
 These include repeats, accepted and rejected
 modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
 branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight initial records
@@ -256,9 +293,11 @@ resource limits for another environment.
 
 ## Missing coverage
 
-The widest validator omits tables, elements, indirect calls, branch tables, tail calls, reference types,
+The widest validator omits tail calls, typed reference signatures, shared tables, expression-initialized
+table declarations, ref.func in function bodies, arbitrary heap types,
 GC, SIMD, exceptions, compact imports, custom page sizes, atomic instructions, shared globals, components
-and configurable proposals. Some unsupported declarations have field readers. The scalar-only validator
+and configurable proposals. Some unsupported declarations have field readers. The memory and global profile excludes tables, elements, branch tables and indirect calls.
+The scalar-only validator
 excludes memory operations, globals, data and saturating conversions. The i32 profiles are narrower.
 The module reader can still reach End on an invalid module.
 Errors lack upstream locations and need-more-data hints.

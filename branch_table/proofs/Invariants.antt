@@ -1,0 +1,16 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, [], length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.branch_table.crate.given {𝓁} as ask
+use Rattle.branch_table.specs as spec
+abbrev pub accepts : ask.accepts-given
+accepts = record {
+    loop-fuel = λ s. spec.suffix s.fuel-iterator s.xs.now s.need.now s.i ≡
+        spec.accepts s.xs.now s.dead s.need.now;
+}
+abbrev pub all : ask.all-given
+all = record {
+    loop-k = λ s. spec.all s.k-iterator s.tys.now s.frames.now s.results.now s.xs.now s.dead s.arity ≡
+        spec.all s.depths.now s.tys.now s.frames.now s.results.now s.xs.now s.dead s.arity;
+}

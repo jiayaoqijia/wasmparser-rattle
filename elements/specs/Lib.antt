@@ -1,0 +1,100 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.storage.specs as storage
+use Rattle.fun_tables.specs as tab
+
+abbrev pub index : wire.Bytes → ℕ → ℕ → Option ℕ
+index xs i funcs = elim (wire.number xs i false) [
+    | None ↦ None
+    | Some k ↦ cond (ltb k.0 funcs) (Some k.1) None
+]
+
+abbrev pub item : wire.Bytes → ℕ → Bool → ℕ → ℕ → Option ℕ
+item xs i expr ty funcs =
+    let op = get_or xs i 0 in
+    let next : Option ℕ = cond (eqb op 208 && eqb (get_or xs (i + 1) 0) ty) (Some (i + 2))
+               (cond (eqb op 210 && eqb ty 112) (index xs (i + 1) funcs) None) in
+    cond expr
+      (cond (ltb i (length xs) && tab.reference ty) (elim next [
+         | None ↦ None
+         | Some j ↦ cond (ltb j (length xs) && eqb (get_or xs j 0) 11) (Some (j + 1)) None
+      ]) None)
+      (cond (eqb ty 112) (index xs i funcs) None)
+
+abbrev pub items : wire.Bytes → wire.Bytes → ℕ → ℕ → Bool → ℕ → ℕ → Option ℕ
+items [] xs i n _ _ _ = cond (eqb n 0 && leb i (length xs)) (Some i) None
+items (_ ∷ fs) xs i n expr ty funcs =
+    cond (leb i (length xs))
+    (cond (eqb n 0) (Some i)
+    (elim (item xs i expr ty funcs) [
+      | None ↦ None
+      | Some j ↦ items fs xs j (n - 1) expr ty funcs
+    ])) None
+
+abbrev pub active : wire.Bytes → ℕ → ℕ → tab.Tables → storage.Globals → Option (Option ℕ × ℕ × ℕ)
+active xs p flags tables globals =
+    let k : Option (ℕ × ℕ) = cond (eqb (flags % 4) 2) (wire.number xs p false) (Some (0, p)) in
+    cond (ltb (length xs) p) None
+    (cond (eqb (flags % 2) 1) (Some (None, 0, p))
+      (elim k [
+        | None ↦ None
+        | Some r ↦ let t = get_or tables r.0 (0, 0) in
+            cond (ltb r.0 (length tables)) (elim (storage.initializer xs r.1 globals t.0) [
+                | None ↦ None
+                | Some j ↦ Some (Some r.0, t.1, j)
+            ]) None
+      ]))
+
+abbrev pub kind : wire.Bytes → ℕ → ℕ → Option (ℕ × ℕ)
+kind xs p flags =
+    let ty = get_or xs p 0 in
+    cond (ltb (length xs) p) None
+    (cond (eqb (flags % 4) 0) (Some (112, p))
+      (cond (eqb (length xs) p) None
+        (cond (ltb flags 4 && eqb ty 0) (Some (112, p + 1))
+          (cond (leb 4 flags && tab.reference ty) (Some (ty, p + 1)) None))))
+
+abbrev pub read : wire.Bytes → ℕ → tab.Tables → storage.Globals → ℕ →
+                  Option (ℕ × Option ℕ × ℕ × ℕ × ℕ × ℕ)
+read xs i tables globals funcs =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some f ↦ cond (ltb f.0 8)
+        (elim (active xs f.1 f.0 tables globals) [
+          | None ↦ None
+          | Some r ↦ elim (kind xs r.2 f.0) [
+            | None ↦ None
+            | Some t ↦ cond (eqb (f.0 % 2) 0 && not (eqb t.0 r.1)) None
+                (elim (wire.number xs t.1 false) [
+                  | None ↦ None
+                  | Some n ↦ cond (leb n.0 10000000)
+                    (elim (items xs xs n.1 n.0 (leb 4 f.0) t.0 funcs) [
+                       | None ↦ None
+                       | Some j ↦ Some (f.0, r.0, t.0, n.0, n.1, j)
+                    ]) None
+                ])
+          ]
+        ]) None
+    ]
+
+abbrev pub run : wire.Bytes → wire.Bytes → ℕ → ℕ → tab.Tables → storage.Globals → ℕ → wire.Bytes → Option wire.Bytes
+run [] xs i n _ _ _ out = cond (eqb n 0 && eqb i (length xs)) (Some out) None
+run (_ ∷ fs) xs i n tables globals funcs out =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some out) None)
+    (elim (read xs i tables globals funcs) [
+      | None ↦ None
+      | Some p ↦ run fs xs p.5 (n - 1) tables globals funcs (out ++ [ p.2 ])
+    ])
+
+abbrev pub segments : wire.Bytes → tab.Tables → storage.Globals → ℕ → Option wire.Bytes
+segments xs tables globals funcs =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb n.0 100000) (run xs xs n.1 n.0 tables globals funcs []) None
+    ]

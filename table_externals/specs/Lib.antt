@@ -1,0 +1,85 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.core_externals.specs as base
+use Rattle.fun_tables.specs as tab
+use Rattle.scalar_tables.specs as table
+use Rattle.section_reader.specs as sections
+use Rattle.declarations.specs as decl
+abbrev pub Imports : Type 0
+Imports = base.Imports × tab.Tables
+abbrev pub Sizes : Type 0
+Sizes = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub entry : wire.Bytes → ℕ → table.Sigs → Imports → Option (Imports × ℕ)
+entry xs i tys s =
+    elim (base.header xs i) [
+      | None ↦ None
+      | Some h ↦ cond (eqb h.0 1)
+          (cond (ltb (length s.1) 100000)
+            (elim (tab.read xs h.1) [
+              | None ↦ None
+              | Some p ↦ elim (base.unit_charge s.0.3) [
+                | None ↦ None
+                | Some c ↦ Some (((s.0.0, s.0.1, s.0.2, c), s.1 ++ [ p.0 ]), p.3)
+              ]
+            ]) None)
+          (elim (base.entry xs i tys s.0) [
+            | None ↦ None
+            | Some p ↦ Some ((p.0, s.1), p.1)
+          ])
+    ]
+
+abbrev pub import_run : wire.Bytes → wire.Bytes → table.Sigs → ℕ → ℕ → Imports → Option Imports
+import_run [] xs _ i n state = cond (eqb n 0 && eqb i (length xs)) (Some state) None
+import_run (_ ∷ fs) xs tys i n state =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some state) None)
+    (elim (entry xs i tys state) [
+      | None ↦ None
+      | Some p ↦ import_run fs xs tys p.1 (n - 1) p.0
+    ])
+
+abbrev pub imported : wire.Bytes → table.Sigs → ℕ → ℕ → Option Imports
+imported xs tys start count = import_run xs xs tys start count (([], [], [], 1), [])
+
+abbrev pub imports : wire.Bytes → table.Sigs → Option Imports
+imports xs tys =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb n.0 1000000) (imported xs tys n.1 n.0) None
+    ]
+
+abbrev pub charge : decl.Sigs → Sizes → ℕ → ℕ → ℕ → Option ℕ
+charge funcs sizes kind k cost =
+    cond (eqb kind 1 && ltb k sizes.3) (base.unit_charge cost)
+        (base.charge funcs (sizes.0, sizes.1, sizes.2) kind k cost)
+
+abbrev pub export_run : wire.Bytes → wire.Bytes → decl.Sigs → Sizes → ℕ → ℕ → ℕ → List wire.Bytes → Option ℕ
+export_run [] xs _ _ i n cost _ = cond (eqb n 0 && eqb i (length xs)) (Some cost) None
+export_run (_ ∷ fs) xs funcs sizes i n cost seen =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some cost) None)
+    (elim (sections.export xs i) [
+      | None ↦ None
+      | Some r ↦ let name = take (r.1 - r.0) (drop r.0 xs) in
+        cond (decl.unique seen name)
+        (elim (charge funcs sizes r.2 r.3 cost) [
+          | None ↦ None
+          | Some c ↦ export_run fs xs funcs sizes r.4 (n - 1) c (seen ++ [ name ])
+        ]) None
+    ])
+
+abbrev pub exported : wire.Bytes → decl.Sigs → Sizes → ℕ → ℕ → Option ℕ
+exported xs funcs sizes start count = export_run xs xs funcs sizes start count sizes.2 []
+
+abbrev pub exports : wire.Bytes → decl.Sigs → ℕ → ℕ → ℕ → ℕ → Option ℕ
+exports xs funcs mem gs tables initial =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb n.0 4096 && ltb initial 1000000)
+            (exported xs funcs (mem, gs, initial, tables) n.1 n.0) None
+    ]

@@ -1,0 +1,67 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+/// Each validated table has an address type and a nullable reference type.
+pub type Table = (u8, u8);
+
+pub fn reference(ty: u8) -> bool
+    ensures { result ≡ specs.reference ty }
+{ ty == 112 || ty == 111 }
+
+/// Validate nonshared 32-bit or 64-bit limits. No memory is allocated.
+pub fn limits(flags: u8, low: u64, high: Option<u64>) -> Option<u8>
+    ensures exact { result ≡ specs.limits flags low high }
+    ensures narrow { result ≡ Some 127 → low < 2 ^ 32 }
+    ensures domain { (a : _) → result ≡ Some a → (a ≡ 127) ⊎ (a ≡ 126) }
+{
+    if flags != 0 && flags != 1 && flags != 4 && flags != 5 { return None; }
+    let wide = flags >= 4;
+    if !wide && low > 4294967295 { return None; }
+    match high {
+        None => { if flags == 1 || flags == 5 { return None; } }
+        Some(n) => {
+            if flags == 0 || flags == 4 || n < low || (!wide && n > 4294967295) { return None; }
+        }
+    }
+    Some(if wide { 126 } else { 127 })
+}
+
+/// Read a table type with shorthand funcref or externref and default null
+/// initialization. Return address and element types, both limits and next offset.
+pub fn read(xs: &[u8], i: usize) -> Option<(Table, u64, Option<u64>, usize)>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.3) × (p.3 ≤ length xs.now) }
+    ensures domain { (p : _) → result ≡ Some p → (p.0.1 ≡ 112) ⊎ (p.0.1 ≡ 111) }
+{
+    if i >= xs.len() || !reference(xs[i]) { return None; }
+    let (m, end) = binary_reader::memory(xs, i + 1)?;
+    let addr = limits(m.0, m.1, m.2)?;
+    Some(((addr, xs[i]), m.1, m.2, end))
+}
+
+fn run(xs: &[u8], start: usize, count: u32, init: Vec<Table>) -> Option<Vec<Table>>
+    ensures { result ≡ specs.run xs.now xs.now start count init }
+{
+    let mut out = init;
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let (ty, _, _, end) = read(xs, i)?;
+        out.push(ty);
+        i = end;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(out) } else { None }
+}
+
+/// Append definitions to an already checked table import prefix.
+pub fn tables(xs: &[u8], init: Vec<Table>) -> Option<Vec<Table>>
+    ensures { result ≡ specs.tables xs.now init }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if init.len() > 100000 || count as usize > 100000 - init.len() { return None; }
+    run(xs, start, count, init)
+}

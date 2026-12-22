@@ -1,0 +1,77 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+type Sig = (Vec<u8>, Vec<u8>);
+type Active = (Vec<u8>, bool);
+type Frame = (u8, u64, Active);
+type State = (Vec<Frame>, Active);
+
+fn step(tys: &[Sig], indices: &[usize], locals: &[u8], results: &[u8],
+        mem: &[u8], globals: &[(u8, bool)], count: u32, tables: &[(u8, u8)],
+        elems: &[u8], s: State, inst: table_ops::Instruction) -> Option<State>
+    ensures { result ≡ specs.step tys.now indices.now locals.now results.now mem.now globals.now count tables.now elems.now s inst }
+{
+    let (op, labels) = inst;
+    let dead = s.1.1;
+    if op.0 == 14 {
+        if !branch_table::branch(tys, s.0.as_slice(), results, s.1.0, dead, labels.as_slice(), op.2) {
+            return None;
+        }
+        return Some((s.0, (Vec::new(), true)));
+    }
+    if op.0 == 17 {
+        let out = table_stack::indirect(s.1.0, dead, tables, tys, op.2, op.3)?;
+        return Some((s.0, (out, dead)));
+    }
+    if op.0 == 27 || op.0 == 37 || op.0 == 38 || op.0 == 208 || op.0 == 209 || op.0 >= 268 {
+        let out = table_stack::effect(s.1.0, dead, tables, elems, op)?;
+        return Some((s.0, (out, dead)));
+    }
+    scalar_control::extended_step(tys, indices, locals, results, mem, globals, count, s, op)
+}
+
+fn check(xs: &[u8], tys: &[Sig], indices: &[usize], locals: &[u8],
+         results: &[u8], mem: &[u8], globals: &[(u8, bool)], count: u32,
+         tables: &[(u8, u8)], elems: &[u8], start: usize) -> bool
+    ensures { result ≡ specs.check xs.now tys.now indices.now locals.now results.now mem.now globals.now count tables.now elems.now start }
+{
+    let mut pos = start;
+    let mut s = (Vec::new(), (Vec::new(), false));
+    for &fuel in xs {
+        let inst = match table_ops::read(xs, pos) {
+            None => return false,
+            Some(p) => p,
+        };
+        let end = inst.0.4;
+        if inst.0.0 == 11 && s.0.is_empty() {
+            return end == xs.len() && scalar_stack::finish(s.1.0, s.1.1, results);
+        }
+        s = match step(tys, indices, locals, results, mem, globals, count, tables, elems, s, inst) {
+            None => return false,
+            Some(next) => next,
+        };
+        pos = end;
+    }
+    false
+}
+
+/// Supply validated declarations, including all imports. Each table is
+/// represented by an address type and a reference type. Element segments
+/// retain their reference types even when active or declarative.
+pub fn validate(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)], indices: &[usize], k: usize,
+             mem: &[u8], globals: &[(u8, bool)], count: u32,
+             tables: &[(u8, u8)], elems: &[u8]) -> bool
+    ensures { result ≡ specs.validate xs.now tys.now indices.now k mem.now globals.now count tables.now elems.now }
+{
+    if xs.len() > 7654321 { return false; }
+    let ty = match scalar_control::lookup(tys, indices, k) {
+        None => return false,
+        Some(t) => t,
+    };
+    match scalar_tables::locals(xs, ty.0.as_slice()) {
+        None => false,
+        Some((locals, start)) => check(xs, tys, indices, locals.as_slice(),
+            ty.1.as_slice(), mem, globals, count, tables, elems, start),
+    }
+}

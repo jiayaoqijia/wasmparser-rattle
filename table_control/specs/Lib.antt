@@ -1,0 +1,66 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.scalar_tables.specs as table
+use Rattle.scalar_stack.specs as stack
+use Rattle.scalar_control.specs as ctrl
+use Rattle.core_effects.specs as effects
+use Rattle.fun_tables.specs as tab
+use Rattle.table_ops.specs as ops
+use Rattle.table_stack.specs as ts
+use Rattle.branch_table.specs as br
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub step : table.Sigs → Bytes → Bytes → Bytes → Bytes → effects.Globals → ℕ →
+                  tab.Tables → Bytes → ctrl.State → ops.Instruction → Option ctrl.State
+step tys indices locals results mem globals count tables elems s inst =
+    let p = inst.0 in
+    let op = p.0 in
+    cond (eqb op 14)
+      (cond (br.branch tys s.0 results s.1.0 s.1.1 inst.1 p.2) (Some (s.0, ([], true))) None)
+    (cond (eqb op 17)
+      (elim (ts.indirect s.1.0 s.1.1 tables tys p.2 p.3) [
+        | None ↦ None
+        | Some out ↦ Some (s.0, (out, s.1.1))
+      ])
+    (cond (eqb op 27 || eqb op 37 || eqb op 38 || eqb op 208 || eqb op 209 || leb 268 op)
+      (elim (ts.effect s.1.0 s.1.1 tables elems p) [
+        | None ↦ None
+        | Some out ↦ Some (s.0, (out, s.1.1))
+      ]) (ctrl.extended_step tys indices locals results mem globals count s p)))
+
+abbrev pub run : Bytes → Bytes → table.Sigs → Bytes → Bytes → Bytes → Bytes →
+                 effects.Globals → ℕ → tab.Tables → Bytes → ℕ → ctrl.State → Bool
+run [] _ _ _ _ _ _ _ _ _ _ _ _ = false
+run (_ ∷ fs) xs tys indices locals results mem globals count tables elems pos s =
+    elim (ops.read xs pos) [
+      | None ↦ false
+      | Some p ↦
+        cond (eqb p.0.0 11 && eqb (length s.0) 0)
+            (eqb p.0.4 (length xs) && stack.finish s.1.0 s.1.1 results)
+        (elim (step tys indices locals results mem globals count tables elems s p) [
+           | None ↦ false
+           | Some next ↦ run fs xs tys indices locals results mem globals count tables elems p.0.4 next
+        ])
+    ]
+
+abbrev pub check : Bytes → table.Sigs → Bytes → Bytes → Bytes → Bytes →
+                   effects.Globals → ℕ → tab.Tables → Bytes → ℕ → Bool
+check xs tys indices locals results mem globals count tables elems pos =
+    run xs xs tys indices locals results mem globals count tables elems pos ([], ([], false))
+
+abbrev pub validate : Bytes → table.Sigs → Bytes → ℕ → Bytes → effects.Globals → ℕ →
+                      tab.Tables → Bytes → Bool
+validate xs tys indices k mem globals count tables elems =
+    leb (length xs) 7654321 && elim (ctrl.lookup tys indices k) [
+      | None ↦ false
+      | Some ty ↦ elim (table.locals xs ty.0) [
+          | None ↦ false
+          | Some r ↦ check xs tys indices r.0 ty.1 mem globals count tables elems r.1
+        ]
+    ]

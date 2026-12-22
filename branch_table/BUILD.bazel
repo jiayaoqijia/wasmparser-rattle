@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "branch_table",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//scalar_control",
+        "//scalar_tables",
+        "//scalar_stack",
+    ],
+)

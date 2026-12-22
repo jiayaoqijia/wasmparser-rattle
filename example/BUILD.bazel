@@ -8,6 +8,7 @@ rattle_binary(
         "//module_validation",
         "//scalar_validation",
         "//core_validation",
+        "//table_validation",
         "//section_reader",
         "//binary_reader",
     ],

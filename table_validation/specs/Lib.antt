@@ -1,0 +1,74 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.module_reader.specs as parser
+use Rattle.scalar_tables.specs as table
+use Rattle.table_control.specs as ctrl
+use Rattle.core_validation.specs as coremod
+use Rattle.table_externals.specs as ext
+use Rattle.fun_tables.specs as tab
+use Rattle.elements.specs as elem
+
+abbrev pub Context : Type 0
+Context = coremod.Context × tab.Tables × wire.Bytes
+
+abbrev pub section : Context → ℕ → wire.Bytes → Option Context
+section ctx id xs =
+    let b = ctx.0 in
+    let t = b.1 in
+    cond (eqb id 2)
+      (elim (ext.imports xs b.0) [
+        | None ↦ None
+        | Some p ↦ Some ((b.0, p.0, length p.0.0, b.3), p.1, ctx.2)
+      ])
+    (cond (eqb id 4)
+      (elim (tab.tables xs ctx.1) [
+        | None ↦ None
+        | Some tables ↦ Some (b, tables, ctx.2)
+      ])
+    (cond (eqb id 7)
+      (elim (table.sizes t.0 b.0 []) [
+        | None ↦ None
+        | Some sizes ↦ elim (ext.exports xs sizes (length t.1) (length t.2) (length ctx.1) t.3) [
+            | None ↦ None
+            | Some c ↦ Some ((b.0, (t.0, t.1, t.2, c), b.2, b.3), ctx.1, ctx.2)
+          ]
+      ])
+    (cond (eqb id 9)
+      (elim (elem.segments xs ctx.1 t.2 (length t.0)) [
+        | None ↦ None
+        | Some segments ↦ Some (b, ctx.1, segments)
+      ])
+      (elim (coremod.section b id xs) [
+        | None ↦ None
+        | Some base ↦ Some (base, ctx.1, ctx.2)
+      ]))))
+
+abbrev pub consume : Context → ℕ → ℕ → wire.Bytes → Option Context
+consume ctx kind id xs =
+    let b = ctx.0 in
+    let t = b.1 in
+    cond (eqb kind 2 || eqb kind 4) (Some ctx)
+    (cond (eqb kind 3) (section ctx id xs)
+    (cond (eqb kind 5 && ltb b.2 (length t.0) &&
+           ctrl.validate xs b.0 t.0 b.2 t.1 t.2 b.3 ctx.1 ctx.2)
+        (Some ((b.0, t, b.2 + 1, b.3), ctx.1, ctx.2)) None))
+
+abbrev pub run : wire.Bytes → wire.Bytes → parser.State → Context → Bool
+run [] _ _ _ = false
+run (_ ∷ fs) xs state ctx =
+    let step = parser.parse state xs true in
+    let c = step.1 in
+    cond (eqb c.0 6) (eqb ctx.0.2 (length ctx.0.1.0) && eqb (length xs) 0)
+    (elim (consume ctx c.0 c.1 (take (c.3 - c.2) (drop c.2 xs))) [
+      | None ↦ false
+      | Some next ↦ run fs (drop c.3 xs) step.0 next
+    ])
+
+abbrev pub validate : wire.Bytes → Bool
+validate xs = run xs xs ((0, 0, 0), (0, 0, None)) (([], ([], [], [], 1), 0, 0), [], [])

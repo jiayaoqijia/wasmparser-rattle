@@ -1,0 +1,72 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.core_ops.specs as ops
+use Rattle.fun_tables.specs as tab
+abbrev pub Instruction : Type 0
+Instruction = ops.Instruction × wire.Bytes
+
+abbrev pub last : wire.Bytes → ℕ → wire.Bytes → Option (wire.Bytes × ℕ × ℕ)
+last xs pos labels = elim (wire.number xs pos false) [
+   | None ↦ None
+   | Some k ↦ Some (labels, k.0, k.1)
+]
+
+abbrev pub targets : wire.Bytes → wire.Bytes → ℕ → ℕ → wire.Bytes → Option (wire.Bytes × ℕ × ℕ)
+targets [] xs pos n labels = cond (eqb n 0) (last xs pos labels) None
+targets (_ ∷ fs) xs pos n labels =
+    cond (eqb n 0) (last xs pos labels)
+    (elim (wire.number xs pos false) [
+       | None ↦ None
+       | Some k ↦ targets fs xs k.1 (n - 1) (labels ++ [ k.0 ])
+    ])
+
+abbrev pub branches : wire.Bytes → ℕ → Option (wire.Bytes × ℕ × ℕ)
+branches xs i = elim (wire.number xs i false) [
+    | None ↦ None
+    | Some k ↦ cond (leb k.0 7654321) (targets xs xs k.1 k.0 []) None
+]
+
+abbrev pub indexed : wire.Bytes → ℕ → ℕ → Option ops.Instruction
+indexed xs pos op =
+    elim (wire.number xs pos false) [
+      | None ↦ None
+      | Some k ↦ cond (eqb op 17 || eqb op 268 || eqb op 270)
+          (elim (wire.number xs k.1 false) [
+             | None ↦ None
+             | Some r ↦ Some (op, 0, k.0, r.0, r.1)
+          ]) (Some (op, 0, k.0, 0, k.1))
+    ]
+
+abbrev pub plain : wire.Bytes → ℕ → Option ops.Instruction
+plain xs i =
+    let op = get_or xs i 0 in
+    let ty = get_or xs (i + 1) 0 in
+    cond (leb (length xs) i) None
+    (cond (eqb op 17 || eqb op 37 || eqb op 38) (indexed xs (i + 1) op)
+    (cond (eqb op 208) (cond (ltb (i + 1) (length xs) && tab.reference ty)
+        (Some (208, ty, 0, 0, i + 2)) None)
+    (cond (eqb op 209) (Some (209, 0, 0, 0, i + 1))
+    (cond (eqb op 252)
+      (elim (wire.number xs (i + 1) false) [
+         | None ↦ None
+         | Some k ↦ cond (leb 12 k.0 && leb k.0 17)
+                     (indexed xs k.1 (256 + k.0)) (ops.read xs i)
+      ]) (ops.read xs i)))))
+
+abbrev pub read : wire.Bytes → ℕ → Option Instruction
+read xs i =
+    cond (ltb i (length xs) && eqb (get_or xs i 0) 14)
+      (elim (branches xs (i + 1)) [
+        | None ↦ None
+        | Some r ↦ Some ((14, 0, r.1, 0, r.2), r.0)
+      ])
+      (elim (plain xs i) [
+        | None ↦ None
+        | Some p ↦ Some (p, [])
+      ])

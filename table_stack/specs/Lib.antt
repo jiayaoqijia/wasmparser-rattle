@@ -1,0 +1,92 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.scalar_stack.specs as stack
+use Rattle.scalar_tables.specs as decl
+use Rattle.fun_tables.specs as tab
+use Rattle.core_ops.specs as ops
+abbrev pub V : Type 0
+V = List ℕ
+
+abbrev pub get : tab.Tables → ℕ → Option (ℕ × ℕ)
+get tables k =
+    let t = get_or tables k (0, 0) in
+    cond (ltb k (length tables) && (eqb t.0 127 || eqb t.0 126) && tab.reference t.1) (Some t) None
+
+abbrev pub indirect : V → Bool → tab.Tables → decl.Sigs → ℕ → ℕ → Option V
+indirect xs dead tables tys ty table = elim (get tables table) [
+  | None ↦ None
+  | Some t ↦ let sig = get_or tys ty ([], []) in
+    cond (eqb t.1 112 && ltb ty (length tys))
+      (elim (stack.remove xs dead t.0) [
+         | None ↦ None
+         | Some args ↦ stack.apply args dead sig.0 sig.1
+      ]) None
+]
+
+abbrev pub one : V → Bool → (ℕ × ℕ) → ℕ → Option V
+one xs dead t op =
+    cond (eqb op 272) (Some (xs ++ [ t.0 ]))
+    (cond (eqb op 38)
+      (elim (stack.remove xs dead t.1) [
+        | None ↦ None
+        | Some rest ↦ stack.remove rest dead t.0
+      ])
+      (elim (stack.remove xs dead t.0) [
+        | None ↦ None
+        | Some base ↦ cond (eqb op 37) (Some (base ++ [ t.1 ]))
+          (elim (stack.remove base dead t.1) [
+             | None ↦ None
+             | Some rest ↦ cond (eqb op 273) (stack.remove rest dead t.0)
+                  (cond (eqb op 271) (Some (rest ++ [ t.0 ])) None)
+          ])
+      ]))
+
+abbrev pub triple : V → Bool → ℕ → ℕ → ℕ → Option V
+triple xs dead dst src len = elim (stack.remove xs dead len) [
+  | None ↦ None
+  | Some args ↦ elim (stack.remove args dead src) [
+    | None ↦ None
+    | Some rest ↦ stack.remove rest dead dst
+  ]
+]
+
+abbrev pub bulk : V → Bool → tab.Tables → V → ℕ → ℕ → ℕ → Option V
+bulk xs dead tables elems op a b =
+    cond (eqb op 268 || eqb op 269)
+      (cond (ltb a (length elems))
+        (cond (eqb op 269) (Some xs)
+          (elim (get tables b) [
+            | None ↦ None
+            | Some t ↦ cond (eqb (get_or elems a 0) t.1) (triple xs dead t.0 127 127) None
+          ])) None)
+      (elim (get tables a) [
+        | None ↦ None
+        | Some dst ↦ cond (eqb op 270)
+          (elim (get tables b) [
+             | None ↦ None
+             | Some src ↦ cond (eqb src.1 dst.1)
+                (triple xs dead dst.0 src.0 (cond (eqb src.0 127) 127 dst.0)) None
+          ])
+          (one xs dead dst op)
+      ])
+
+abbrev pub effect : V → Bool → tab.Tables → V → ops.Instruction → Option V
+effect xs dead tables elems op =
+    cond (eqb op.0 208) (cond (tab.reference op.1) (Some (xs ++ [ op.1 ])) None)
+    (cond (eqb op.0 209)
+      (elim (stack.pop xs dead 0) [
+         | None ↦ None
+         | Some p ↦ cond (eqb p.1 0 || tab.reference p.1) (Some (p.0 ++ [ 127 ])) None
+      ])
+      (cond (eqb op.0 27)
+        (elim (stack.effect xs dead [] 27 0) [
+           | None ↦ None
+           | Some ys ↦ cond (eqb (length ys) 0 || tab.reference (get_or ys (length ys - 1) 0))
+                        None (Some ys)
+        ])
+        (bulk xs dead tables elems op.0 op.2 op.3)))

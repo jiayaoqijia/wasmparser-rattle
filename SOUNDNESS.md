@@ -104,6 +104,23 @@ compiler, standard library contracts and the target's execution assumptions. See
     A missing data count acts as zero for memory.init and data.drop. The module parser separately checks
     the declared count if present, including at end of input.
 
+20. [Table declarations](fun_tables/specs/Lib.antt) check the address type, limits and supported
+    nullable references. [Element segments](elements/specs/Lib.antt) use the checked global initializer
+    for active offsets and traverse each index or expression with a decreasing count. Successful reads
+    place the item interval within the supplied slice. They make no assertion about table contents.
+21. [Instruction decoding](table_ops/specs/Lib.antt) extends the core tuple with branch targets. Each
+    successful immediate read advances. The branch-vector length agrees with its declared count and
+    is bounded by 7,654,321. Resolving the [branch labels](branch_table/specs/Lib.antt) checks their
+    arity and operand suffix independently. Missing values at an unreachable base remain polymorphic.
+22. [Table stack effects](table_stack/specs/Lib.antt) distinguish table and function type indices.
+    Copy checks matching element types and uses the narrower index type for the length. Initialization
+    has i32 source and length even for a 64-bit destination. [Control](table_control/specs/Lib.antt)
+    delegates unaffected instructions to the same scalar and memory steps used by the earlier profiles.
+23. [Mixed declarations](table_externals/specs/Lib.antt) track table imports independently. The
+    [table validator](table_validation/specs/Lib.antt) checks each definition and supplies its own
+    declaration context. Direct body and segment checks assume callers have valid tables. No theorem
+    establishes that an indirect target will exist or have a particular dynamic type.
+
 ## What the proofs do not establish
 
 The specifications describe this implementation's supported subset. No theorem connects those definitions to
@@ -133,5 +150,10 @@ In this configuration the raw reader enables proposal flags even where the defau
 the corresponding semantics. The comparisons distinguish the tagged raw array target from the supported
 memory-only checks. They also record two intentional raw typed-select exclusions. Tests cover mixed-width
 bulk operations and both sides of the cumulative type charge boundary for globals and memories.
+
+The [table generator](tests/oracle/src/tables.rs) compares upstream module decisions over table and
+element encodings, mixed declarations, indirect calls and nested branch tables. Separate records use
+the pinned table and element readers on accepted entries. The raw operator tests include truncated
+and padded immediates. The wider checker also replays earlier module comparisons.
 
 No general equivalence under arbitrary rechunking, runtime bound, allocation guarantee or independent audit is claimed.

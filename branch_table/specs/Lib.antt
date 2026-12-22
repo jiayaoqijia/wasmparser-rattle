@@ -1,0 +1,52 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.scalar_control.specs as ctrl
+use Rattle.scalar_tables.specs as table
+use Rattle.scalar_stack.specs as stack
+abbrev pub V : Type 0
+V = List ℕ
+
+abbrev pub suffix : V → V → V → ℕ → Bool
+suffix [] _ _ _ = true
+suffix (_ ∷ fs) xs need i =
+    let got = get_or xs (length xs - i - 1) 0 in
+    let want = get_or need (length need - i - 1) 0 in
+    ltb i (length need) && (leb (length xs) i || eqb got 0 || eqb got want) &&
+        suffix fs xs need (i + 1)
+
+abbrev pub accepts : V → Bool → V → Bool
+accepts xs dead need = (dead || leb (length need) (length xs)) && suffix need xs need 0
+
+abbrev pub label : table.Sigs → ctrl.Frames → V → ℕ → Option V
+label tys frames results depth =
+    let n = length frames in
+    let f = get_or frames (n - depth - 1) (0, 0, ([], false)) in
+    cond (ltb n depth) None (cond (eqb depth n) (Some results)
+      (elim (ctrl.signature tys f.1) [
+        | None ↦ None
+        | Some ty ↦ Some (cond (eqb f.0 3) ty.0 ty.1)
+      ]))
+
+abbrev pub all : V → table.Sigs → ctrl.Frames → V → V → Bool → ℕ → Bool
+all [] _ _ _ _ _ _ = true
+all (k ∷ rest) tys frames results xs dead arity =
+    elim (label tys frames results k) [
+       | None ↦ false
+       | Some args ↦ eqb (length args) arity && accepts xs dead args &&
+                     all rest tys frames results xs dead arity
+    ]
+
+abbrev pub branch : table.Sigs → ctrl.Frames → V → V → Bool → V → ℕ → Bool
+branch tys frames results xs dead depths default =
+    elim (stack.remove xs dead 127) [
+      | None ↦ false
+      | Some v ↦ elim (label tys frames results default) [
+        | None ↦ false
+        | Some t ↦ accepts v dead t && all depths tys frames results v dead (length t)
+      ]
+    ]

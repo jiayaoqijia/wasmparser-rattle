@@ -1,0 +1,106 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+type Table = (u8, u8);
+type Stack = Vec<u8>;
+
+fn get(tables: &[Table], k: u32) -> Option<Table>
+    ensures { result ≡ specs.get tables.now k }
+{
+    if k as usize >= tables.len() { return None; }
+    let ty = tables[k as usize];
+    if (ty.0 != 127 && ty.0 != 126) || !fun_tables::reference(ty.1) { return None; }
+    Some(ty)
+}
+
+/// Pop the table index before resolving the scalar call signature.
+/// The signature is independent of the module's function index space.
+pub fn indirect(xs: Vec<u8>, dead: bool, tables: &[(u8, u8)],
+                tys: &[(Vec<u8>, Vec<u8>)], ty: u32, table: u32) -> Option<Vec<u8>>
+    ensures { result ≡ specs.indirect xs dead tables.now tys.now ty table }
+{
+    let t = get(tables, table)?;
+    if t.1 != 112 || ty as usize >= tys.len() { return None; }
+    let args = scalar_stack::remove(xs, dead, t.0)?;
+    scalar_stack::apply(args, dead, tys[ty as usize].0.as_slice(), tys[ty as usize].1.as_slice())
+}
+
+fn one(xs: Stack, dead: bool, t: Table, op: u16) -> Option<Stack>
+    ensures { result ≡ specs.one xs dead t op }
+{
+    if op == 272 {
+        let mut out = xs;
+        out.push(t.0);
+        return Some(out);
+    }
+    if op == 38 {
+        let rest = scalar_stack::remove(xs, dead, t.1)?;
+        return scalar_stack::remove(rest, dead, t.0);
+    }
+    let base = scalar_stack::remove(xs, dead, t.0)?;
+    if op == 37 {
+        let mut out = base;
+        out.push(t.1);
+        return Some(out);
+    }
+    let pair = scalar_stack::remove(base, dead, t.1)?;
+    if op == 273 { return scalar_stack::remove(pair, dead, t.0); }
+    if op != 271 { return None; }
+    let mut out = pair;
+    out.push(t.0);
+    Some(out)
+}
+
+fn triple(xs: Stack, dead: bool, dst: u8, src: u8, len: u8) -> Option<Stack>
+    ensures { result ≡ specs.triple xs dead dst src len }
+{
+    let args = scalar_stack::remove(xs, dead, len)?;
+    let rest = scalar_stack::remove(args, dead, src)?;
+    scalar_stack::remove(rest, dead, dst)
+}
+
+fn bulk(xs: Stack, dead: bool, tables: &[Table], elems: &[u8], op: u16, a: u32, b: u32)
+    -> Option<Stack>
+    ensures { result ≡ specs.bulk xs dead tables.now elems.now op a b }
+{
+    if op == 268 || op == 269 {
+        if a as usize >= elems.len() { return None; }
+        if op == 269 { return Some(xs); }
+        let t = get(tables, b)?;
+        if elems[a as usize] != t.1 { return None; }
+        return triple(xs, dead, t.0, 127, 127);
+    }
+    let dst = get(tables, a)?;
+    if op != 270 { return one(xs, dead, dst, op); }
+    let src = get(tables, b)?;
+    if src.1 != dst.1 { return None; }
+    let len = if src.0 == 127 { 127 } else { dst.0 };
+    triple(xs, dead, dst.0, src.0, len)
+}
+
+/// Table and transient reference instructions. An untyped select never
+/// accepts a reference operand, including on an unreachable path.
+pub fn effect(xs: Vec<u8>, dead: bool, tables: &[(u8, u8)], elems: &[u8],
+              op: core_ops::Instruction) -> Option<Vec<u8>>
+    ensures { result ≡ specs.effect xs dead tables.now elems.now op }
+{
+    if op.0 == 208 {
+        if op.1 != 112 && op.1 != 111 { return None; }
+        let mut out = xs;
+        out.push(op.1 as u8);
+        return Some(out);
+    }
+    if op.0 == 209 {
+        let (mut out, ty) = scalar_stack::pop(xs, dead, 0)?;
+        if ty != 0 && !fun_tables::reference(ty) { return None; }
+        out.push(127);
+        return Some(out);
+    }
+    if op.0 == 27 {
+        let out = scalar_stack::effect(xs, dead, &[], 27, 0)?;
+        if out.is_empty() || fun_tables::reference(out.as_slice()[out.len() - 1]) { return None; }
+        return Some(out);
+    }
+    bulk(xs, dead, tables, elems, op.0, op.2, op.3)
+}

@@ -1,0 +1,68 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+type Sig = (Vec<u8>, Vec<u8>);
+type Active = (Vec<u8>, bool);
+type Frame = (u8, u64, Active);
+
+/// Check the required operand suffix without cloning the current stack.
+/// Leading missing values are permitted only in an unreachable frame.
+pub fn accepts(xs: &[u8], dead: bool, need: &[u8]) -> bool
+    ensures { result ≡ specs.accepts xs.now dead need.now }
+{
+    if !dead && xs.len() < need.len() { return false; }
+    let mut i = 0usize;
+    for &fuel in need {
+        if i >= need.len() { return false; }
+        if i < xs.len() {
+            let got = xs[xs.len() - i - 1];
+            let want = need[need.len() - i - 1];
+            if got != 0 && got != want { return false; }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn label(tys: &[Sig], frames: &[Frame], results: &[u8], depth: usize) -> Option<Vec<u8>>
+    ensures { result ≡ specs.label tys.now frames.now results.now depth }
+{
+    if depth > frames.len() { return None; }
+    if depth == frames.len() { return Some(results.to_vec()); }
+    let i = frames.len() - depth - 1;
+    let ty = scalar_control::signature(tys, frames[i].1)?;
+    if frames[i].0 == 3 { Some(ty.0) } else { Some(ty.1) }
+}
+
+fn all(tys: &[Sig], frames: &[Frame], results: &[u8], xs: &[u8], dead: bool,
+       depths: &[u32], arity: usize) -> bool
+    ensures { result ≡ specs.all depths.now tys.now frames.now results.now xs.now dead arity }
+{
+    for &k in depths {
+        let args = match label(tys, frames, results, k as usize) {
+            None => return false,
+            Some(v) => v,
+        };
+        if args.len() != arity || !accepts(xs, dead, args.as_slice()) { return false; }
+    }
+    true
+}
+
+/// Each target must be in scope, match the default arity and accept
+/// the same operand suffix. A loop uses parameters for its branch label.
+pub fn branch(tys: &[(Vec<u8>, Vec<u8>)], frames: &[(u8, u64, (Vec<u8>, bool))],
+              results: &[u8], xs: Vec<u8>, dead: bool, depths: &[u32], default: u32) -> bool
+    ensures { result ≡ specs.branch tys.now frames.now results.now xs dead depths.now default }
+{
+    let values = match scalar_stack::remove(xs, dead, 127) {
+        None => return false,
+        Some(v) => v,
+    };
+    let target = match label(tys, frames, results, default as usize) {
+        None => return false,
+        Some(v) => v,
+    };
+    accepts(values.as_slice(), dead, target.as_slice()) &&
+        all(tys, frames, results, values.as_slice(), dead, depths, target.len())
+}

@@ -10,7 +10,7 @@ type State = (Vec<Frame>, Active);
 
 // Store the encoded type with each frame and resolve the signature on
 // demand. The frame itself keeps just its suspended parent and a type tag.
-fn signature(tys: &[Sig], tag: u64) -> Option<Sig>
+pub fn signature(tys: &[Sig], tag: u64) -> Option<Sig>
     ensures { result ≡ specs.signature tys.now tag }
 {
     if tag == 64 { return Some((Vec::new(), Vec::new())); }
@@ -76,7 +76,7 @@ fn jump(tys: &[Sig], s: State, results: &[u8], label: usize, conditional: bool) 
     Some((frames, (Vec::new(), true)))
 }
 
-fn lookup<'a>(tys: &'a [Sig], indices: &[usize], k: usize) -> Option<&'a Sig>
+pub fn lookup<'a>(tys: &'a [Sig], indices: &[usize], k: usize) -> Option<&'a Sig>
     ensures { (elim result [ None ↦ None | Some r ↦ Some r.now ]) ≡ specs.lookup tys.now indices.now k }
 {
     if k >= indices.len() || indices[k] >= tys.len() { return None; }
@@ -147,7 +147,7 @@ pub fn validate(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)], indices: &[usize], k: usi
     }
 }
 
-fn extended_step(tys: &[Sig], indices: &[usize], locals: &[u8], results: &[u8],
+pub fn extended_step(tys: &[Sig], indices: &[usize], locals: &[u8], results: &[u8],
         mem: &[u8], globals: &[(u8, bool)], count: u32, s: State,
         op: core_ops::Instruction) -> Option<State>
     ensures { result ≡ specs.extended_step tys.now indices.now locals.now results.now mem.now globals.now count s op }

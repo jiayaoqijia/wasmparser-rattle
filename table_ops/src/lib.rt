@@ -1,0 +1,83 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+pub type Instruction = (core_ops::Instruction, Vec<u32>);
+
+fn targets(xs: &[u8], start: usize, count: u32) -> Option<(Vec<u32>, u32, usize)>
+    ensures exact { result ≡ specs.targets xs.now xs.now start count [] }
+    ensures bounds { (r : _) → result ≡ Some r → (start < r.2) × (r.2 ≤ length xs.now) }
+    ensures size { (r : _) → result ≡ Some r → length r.0 ≡ count }
+{
+    let mut labels = Vec::new();
+    let mut pos = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let (k, next) = wasm_binary::number(xs, pos, false)?;
+        labels.push(k);
+        n -= 1;
+        pos = next;
+    }
+    if n != 0 { return None; }
+    let (fallback, end) = wasm_binary::number(xs, pos, false)?;
+    Some((labels, fallback, end))
+}
+
+/// Read the immediate of br_table. The separate default is mandatory
+/// even when the declared vector is empty.
+pub fn branches(xs: &[u8], i: usize) -> Option<(Vec<u32>, u32, usize)>
+    ensures exact { result ≡ specs.branches xs.now i }
+    ensures bounds { (r : _) → result ≡ Some r → (i < r.2) × (r.2 ≤ length xs.now) }
+    ensures cap { (r : _) → result ≡ Some r → length r.0 ≤ 7654321 }
+{
+    let (n, start) = wasm_binary::number(xs, i, false)?;
+    if n > 7654321 { return None; }
+    targets(xs, start, n)
+}
+
+fn indexed(xs: &[u8], pos: usize, op: u16) -> Option<core_ops::Instruction>
+    ensures exact { result ≡ specs.indexed xs.now pos op }
+    ensures bounds { (r : _) → result ≡ Some r → (pos < r.4) × (r.4 ≤ length xs.now) }
+{
+    let (a, k) = wasm_binary::number(xs, pos, false)?;
+    if op == 17 || op == 268 || op == 270 {
+        let (b, end) = wasm_binary::number(xs, k, false)?;
+        return Some((op, 0, a, b, end));
+    }
+    Some((op, 0, a, 0, k))
+}
+
+fn plain(xs: &[u8], i: usize) -> Option<core_ops::Instruction>
+    ensures exact { result ≡ specs.plain xs.now i }
+    ensures bounds { (r : _) → result ≡ Some r → (i < r.4) × (r.4 ≤ length xs.now) }
+{
+    if i >= xs.len() { return None; }
+    let op = xs[i];
+    if op == 17 || op == 37 || op == 38 { return indexed(xs, i + 1, op as u16); }
+    if op == 208 {
+        if i + 1 >= xs.len() || !fun_tables::reference(xs[i + 1]) { return None; }
+        return Some((208, xs[i + 1] as u64, 0, 0, i + 2));
+    }
+    if op == 209 { return Some((209, 0, 0, 0, i + 1)); }
+    if op == 252 {
+        let (sub, start) = wasm_binary::number(xs, i + 1, false)?;
+        if sub >= 12 && sub <= 17 { return indexed(xs, start, 256 + sub as u16); }
+    }
+    core_ops::read(xs, i)
+}
+
+/// Core instruction and branch targets. For br_table field 2 gives
+/// the default depth. For call_indirect it gives the type index and
+/// field 3 the table index. Prefixed indices retain wire order.
+pub fn read(xs: &[u8], i: usize) -> Option<Instruction>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures bounds { (r : _) → result ≡ Some r → (i < r.0.4) × (r.0.4 ≤ length xs.now) }
+    ensures cap { (r : _) → result ≡ Some r → length r.1 ≤ 7654321 }
+{
+    if i < xs.len() && xs[i] == 14 {
+        let (labels, fallback, end) = branches(xs, i + 1)?;
+        return Some(((14, 0, fallback, 0, end), labels));
+    }
+    Some((plain(xs, i)?, Vec::new()))
+}

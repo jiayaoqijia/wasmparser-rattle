@@ -1,0 +1,67 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Ty = (Vec<u8>, Vec<u8>);
+type Base = (Vec<Ty>, core_externals::Imports, usize, u32);
+type Context = (Base, Vec<(u8, u8)>, Vec<u8>);
+
+fn section(ctx: Context, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.section ctx id xs.now }
+{
+    let (base, tables, elems) = ctx;
+    if id == 2 {
+        let (entries, imports) = table_externals::imports(xs, base.0.as_slice())?;
+        let first = entries.0.len();
+        return Some(((base.0, entries, first, base.3), imports, elems));
+    }
+    if id == 4 { return Some((base, fun_tables::tables(xs, tables)?, elems)); }
+    if id == 7 {
+        let (tys, (funcs, mem, gs, cost), k, count) = base;
+        let sizes = scalar_tables::sizes(funcs.as_slice(), tys.as_slice())?;
+        let next = table_externals::exports(xs, sizes.as_slice(), mem.len(), gs.len(), tables.len(), cost)?;
+        return Some(((tys, (funcs, mem, gs, next), k, count), tables, elems));
+    }
+    if id == 9 {
+        let entries = elements::segments(xs, tables.as_slice(), base.1.2.as_slice(), base.1.0.len())?;
+        return Some((base, tables, entries));
+    }
+    Some((core_validation::section(base, id, xs)?, tables, elems))
+}
+
+fn consume(ctx: Context, kind: u8, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.consume ctx kind id xs.now }
+{
+    if kind == 2 || kind == 4 { return Some(ctx); }
+    if kind == 3 { return section(ctx, id, xs); }
+    let ((tys, ext, k, count), tables, elems) = ctx;
+    if kind != 5 || k >= ext.0.len() { return None; }
+    if !table_control::validate(xs, tys.as_slice(), ext.0.as_slice(), k,
+            ext.1.as_slice(), ext.2.as_slice(), count, tables.as_slice(), elems.as_slice()) {
+        return None;
+    }
+    Some(((tys, ext, k + 1, count), tables, elems))
+}
+
+/// Complete validation with tables, element segments, indirect calls and
+/// branch tables. Function signatures and declared locals remain scalar.
+pub fn validate(xs: &[u8]) -> bool
+    ensures { result ≡ specs.validate xs.now }
+{
+    let mut parser = module_reader::Parser::new();
+    let base = (Vec::new(), (Vec::new(), Vec::new(), Vec::new(), 1usize), 0usize, 0u32);
+    let mut ctx = (base, Vec::new(), Vec::new());
+    let mut rest = xs;
+    for &fuel in xs {
+        let c = parser.parse(rest, true);
+        if c.0 == 6 { return ctx.0.2 == ctx.0.1.0.len() && rest.is_empty(); }
+        let body = rest.split_at(c.2).1.split_at(c.3 - c.2).0;
+        ctx = match consume(ctx, c.0, c.1, body) {
+            None => return false,
+            Some(next) => next,
+        };
+        rest = rest.split_at(c.3).1;
+    }
+    false
+}

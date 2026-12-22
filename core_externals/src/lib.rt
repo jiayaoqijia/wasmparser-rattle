@@ -16,7 +16,7 @@ pub fn unit_charge(cost: usize) -> Option<usize>
     Some(cost + 1)
 }
 
-fn header(xs: &[u8], i: usize) -> Option<(u8, usize)>
+pub fn header(xs: &[u8], i: usize) -> Option<(u8, usize)>
     ensures exact { result ≡ specs.header xs.now i }
     ensures bounds { (r : _) → result ≡ Some r → (i < r.1) × (r.1 ≤ length xs.now) }
 {
@@ -26,7 +26,7 @@ fn header(xs: &[u8], i: usize) -> Option<(u8, usize)>
     Some((xs[end], end + 1))
 }
 
-fn entry(xs: &[u8], i: usize, tys: &[Ty], state: Imports) -> Option<(Imports, usize)>
+pub fn entry(xs: &[u8], i: usize, tys: &[Ty], state: Imports) -> Option<(Imports, usize)>
     ensures { result ≡ specs.entry xs.now i tys.now state }
 {
     let (kind, start) = header(xs, i)?;
@@ -83,7 +83,7 @@ pub fn imports(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)]) -> Option<Imports>
 
 type Sizes = (usize, usize, usize);
 
-fn charge(funcs: &[(usize, usize)], sizes: Sizes, kind: u8, k: usize, cost: usize) -> Option<usize>
+pub fn charge(funcs: &[(usize, usize)], sizes: Sizes, kind: u8, k: usize, cost: usize) -> Option<usize>
     ensures { result ≡ specs.charge funcs.now sizes kind k cost }
 {
     if kind == 0 && k < funcs.len() { return type_budget::charge(cost, funcs[k]); }

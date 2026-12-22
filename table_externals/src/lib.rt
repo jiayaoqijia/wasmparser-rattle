@@ -1,0 +1,88 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Ty = (Vec<u8>, Vec<u8>);
+pub type Imports = (core_externals::Imports, Vec<(u8, u8)>);
+
+fn entry(xs: &[u8], i: usize, tys: &[Ty], state: Imports) -> Option<(Imports, usize)>
+    ensures { result ≡ specs.entry xs.now i tys.now state }
+{
+    let (kind, start) = core_externals::header(xs, i)?;
+    if kind != 1 {
+        let (next, end) = core_externals::entry(xs, i, tys, state.0)?;
+        return Some(((next, state.1), end));
+    }
+    let ((funcs, mem, gs, cost), mut tables) = state;
+    if tables.len() >= 100000 { return None; }
+    let (t, _, _, end) = fun_tables::read(xs, start)?;
+    let next = core_externals::unit_charge(cost)?;
+    tables.push(t);
+    Some((((funcs, mem, gs, next), tables), end))
+}
+fn imported(xs: &[u8], tys: &[Ty], start: usize, count: u32) -> Option<Imports>
+    ensures { result ≡ specs.imported xs.now tys.now start count }
+{
+    let mut state = ((Vec::new(), Vec::new(), Vec::new(), 1usize), Vec::new());
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let (next, end) = entry(xs, i, tys, state)?;
+        state = next;
+        i = end;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(state) } else { None }
+}
+
+/// Return function, memory, global and table types,
+/// plus the running type cost. Supply the decoded type section.
+pub fn imports(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)]) -> Option<Imports>
+    ensures { result ≡ specs.imports xs.now tys.now }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if count > 1000000 { return None; }
+    imported(xs, tys, start, count)
+}
+
+type Sizes = (usize, usize, usize, usize);
+
+fn charge(funcs: &[(usize, usize)], sizes: Sizes, kind: u8, k: usize, cost: usize) -> Option<usize>
+    ensures { result ≡ specs.charge funcs.now sizes kind k cost }
+{
+    if kind == 1 && k < sizes.3 { return core_externals::unit_charge(cost); }
+    core_externals::charge(funcs, (sizes.0, sizes.1, sizes.2), kind, k, cost)
+}
+fn exported(xs: &[u8], funcs: &[(usize, usize)], sizes: Sizes, start: usize, count: u32)
+    -> Option<usize>
+    ensures { result ≡ specs.exported xs.now funcs.now sizes start count }
+{
+    let mut seen = Vec::new();
+    let mut i = start;
+    let mut n = count;
+    let mut cost = sizes.2;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let r = section_reader::export(xs, i)?;
+        let name = xs.split_at(r.0).1.split_at(r.1 - r.0).0;
+        if !declarations::unique(seen.as_slice(), name) { return None; }
+        cost = charge(funcs, sizes, r.2, r.3 as usize, cost)?;
+        seen.push(name.to_vec());
+        i = r.4;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(cost) } else { None }
+}
+
+/// Check mixed exports. Supply arities for every function and the three
+/// remaining index-space lengths. Continue from the accumulated import cost.
+pub fn exports(xs: &[u8], funcs: &[(usize, usize)], memories: usize, globals: usize,
+               tables: usize, initial: usize) -> Option<usize>
+    ensures { result ≡ specs.exports xs.now funcs.now memories globals tables initial }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if count > 4096 || initial >= 1000000 { return None; }
+    exported(xs, funcs, (memories, globals, initial, tables), start, count)
+}

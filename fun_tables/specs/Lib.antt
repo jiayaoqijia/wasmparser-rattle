@@ -1,0 +1,51 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.binary_reader.specs as binary
+abbrev pub Tables : Type 0
+Tables = List (ℕ × ℕ)
+
+abbrev pub reference : ℕ → Bool
+reference ty = eqb ty 112 || eqb ty 111
+
+abbrev pub limits : ℕ → ℕ → Option ℕ → Option ℕ
+limits flags low high =
+    let wide = leb 4 flags in
+    let valid : Bool = elim high [
+        | None ↦ eqb flags 0 || eqb flags 4
+        | Some n ↦ (eqb flags 1 || eqb flags 5) && leb low n && (wide || ltb n (2 ^ 32))
+    ] in
+    cond (valid && (wide || ltb low (2 ^ 32))) (Some (cond wide 126 127)) None
+
+abbrev pub read : wire.Bytes → ℕ → Option ((ℕ × ℕ) × ℕ × Option ℕ × ℕ)
+read xs i =
+    let ty = get_or xs i 0 in
+    cond (ltb i (length xs) && reference ty)
+    (elim (binary.memory xs (i + 1)) [
+      | None ↦ None
+      | Some m ↦ elim (limits m.0.0 m.0.1 m.0.2) [
+          | None ↦ None
+          | Some addr ↦ Some ((addr, ty), m.0.1, m.0.2, m.1)
+        ]
+    ]) None
+
+abbrev pub run : wire.Bytes → wire.Bytes → ℕ → ℕ → Tables → Option Tables
+run [] xs i n out = cond (eqb n 0 && eqb i (length xs)) (Some out) None
+run (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (cond (eqb i (length xs)) (Some out) None)
+    (elim (read xs i) [
+      | None ↦ None
+      | Some p ↦ run fs xs p.3 (n - 1) (out ++ [ p.0 ])
+    ])
+
+abbrev pub tables : wire.Bytes → Tables → Option Tables
+tables xs init =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (length init + n.0) 100000) (run xs xs n.1 n.0 init) None
+    ]

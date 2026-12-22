@@ -1,0 +1,11 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.fun_tables.crate.given {𝓁} as ask
+use Rattle.fun_tables.specs as spec
+abbrev pub run : ask.run-given
+run = record {
+    loop-fuel = λ s. spec.run s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.run s.xs.now s.xs.now s.start s.count s.args.init;
+}

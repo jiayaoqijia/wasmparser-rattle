@@ -1,0 +1,120 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Global = (u8, bool);
+type Table = (u8, u8);
+
+/// A function index, or one reference expression in a segment.
+pub fn item(xs: &[u8], i: usize, expr: bool, ty: u8, funcs: usize) -> Option<usize>
+    ensures exact { result ≡ specs.item xs.now i expr ty funcs }
+    ensures bounds { (end : _) → result ≡ Some end → (i < end) × (end ≤ length xs.now) }
+{
+    if !expr {
+        let (k, end) = wasm_binary::number(xs, i, false)?;
+        if ty != 112 || k as usize >= funcs { return None; }
+        return Some(end);
+    }
+    if i >= xs.len() || !fun_tables::reference(ty) { return None; }
+    let at = if xs[i] == 208 {
+        if i + 1 >= xs.len() || xs[i + 1] != ty { return None; }
+        i + 2
+    } else {
+        if xs[i] != 210 || ty != 112 { return None; }
+        let (k, end) = wasm_binary::number(xs, i + 1, false)?;
+        if k as usize >= funcs { return None; }
+        end
+    };
+    if at >= xs.len() || xs[at] != 11 { return None; }
+    Some(at + 1)
+}
+
+fn items(xs: &[u8], start: usize, count: u32, expr: bool, ty: u8, funcs: usize) -> Option<usize>
+    ensures exact { result ≡ specs.items xs.now xs.now start count expr ty funcs }
+    ensures bounds { (end : _) → result ≡ Some end → (start ≤ end) × (end ≤ length xs.now) }
+{
+    if start > xs.len() { return None; }
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        i = item(xs, i, expr, ty, funcs)?;
+        n -= 1;
+    }
+    if n == 0 { Some(i) } else { None }
+}
+
+fn active(xs: &[u8], p: usize, flags: u32, tables: &[Table], globals: &[Global])
+    -> Option<(Option<u32>, u8, usize)>
+    ensures exact { result ≡ specs.active xs.now p flags tables.now globals.now }
+    ensures bounds { (r : _) → result ≡ Some r → (p ≤ r.2) × (r.2 ≤ length xs.now) }
+{
+    if p > xs.len() { return None; }
+    if flags % 2 == 1 { return Some((None, 0, p)); }
+    let (k, at) = if flags % 4 == 2 { wasm_binary::number(xs, p, false)? } else { (0, p) };
+    if k as usize >= tables.len() { return None; }
+    let (addr, ty) = tables[k as usize];
+    let end = storage::initializer(xs, at, globals, addr)?;
+    Some((Some(k), ty, end))
+}
+
+fn kind(xs: &[u8], p: usize, flags: u32) -> Option<(u8, usize)>
+    ensures exact { result ≡ specs.kind xs.now p flags }
+    ensures bounds { (r : _) → result ≡ Some r → (p ≤ r.1) × (r.1 ≤ length xs.now) }
+{
+    if p > xs.len() { return None; }
+    if flags % 4 == 0 { return Some((112, p)); }
+    if p == xs.len() { return None; }
+    if flags < 4 && xs[p] == 0 { return Some((112, p + 1)); }
+    if flags >= 4 && fun_tables::reference(xs[p]) { return Some((xs[p], p + 1)); }
+    None
+}
+
+/// Flags, active table index if any, element type, number of items,
+/// first item and first unread byte. Pass previously checked declarations.
+pub fn read(xs: &[u8], i: usize, tables: &[(u8, u8)], globals: &[(u8, bool)], funcs: usize)
+    -> Option<(u32, Option<u32>, u8, u32, usize, usize)>
+    ensures exact { result ≡ specs.read xs.now i tables.now globals.now funcs }
+    ensures bounds {
+        (r : _) → result ≡ Some r → (i < r.4) × (r.4 ≤ r.5) × (r.5 ≤ length xs.now)
+    }
+    ensures flags { (r : _) → result ≡ Some r → r.0 < 8 }
+{
+    let (flags, p) = wasm_binary::number(xs, i, false)?;
+    if flags >= 8 { return None; }
+    let (k, need, pos) = active(xs, p, flags, tables, globals)?;
+    let (ty, at) = kind(xs, pos, flags)?;
+    if flags % 2 == 0 && ty != need { return None; }
+    let (n, start) = wasm_binary::number(xs, at, false)?;
+    if n > 10000000 { return None; }
+    let end = items(xs, start, n, flags >= 4, ty, funcs)?;
+    Some((flags, k, ty, n, start, end))
+}
+
+fn run(xs: &[u8], start: usize, count: u32, tables: &[Table], globals: &[Global], funcs: usize)
+    -> Option<Vec<u8>>
+    ensures { result ≡ specs.run xs.now xs.now start count tables.now globals.now funcs [] }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    let mut n = count;
+    for &fuel in xs {
+        if n == 0 { break; }
+        let r = read(xs, i, tables, globals, funcs)?;
+        out.push(r.2);
+        i = r.5;
+        n -= 1;
+    }
+    if n == 0 && i == xs.len() { Some(out) } else { None }
+}
+
+/// Return segment reference types in declaration order.
+pub fn segments(xs: &[u8], tables: &[(u8, u8)], globals: &[(u8, bool)], funcs: usize)
+    -> Option<Vec<u8>>
+    ensures { result ≡ specs.segments xs.now tables.now globals.now funcs }
+{
+    let (n, start) = wasm_binary::number(xs, 0, false)?;
+    if n > 100000 { return None; }
+    run(xs, start, n, tables, globals, funcs)
+}

@@ -122,11 +122,13 @@ fn function(arity: usize, body: Vec<u8>) {
 mod extended;
 mod scalar;
 mod resources;
+mod tables;
 
 fn main() {
     extended::run();
     scalar::run();
     resources::run();
+    tables::run();
     for signed in [false, true] {
         for width in 1..=5 {
             for last in 0..=255u8 {
