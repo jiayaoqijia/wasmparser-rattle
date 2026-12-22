@@ -430,7 +430,61 @@ fn raw(xs: &[u8]) {
     println!();
 }
 
+// A partial operand suffix survives the selector on an unreachable path.
+// Labels can disagree on the missing lower operand while sharing arity.
+fn partial_branches() {
+    for outer in [127, 126, 125, 124] {
+        for suffix in [127, 126, 125, 124] {
+            for literal in [65, 66] {
+                for order in [[0, 1], [1, 0]] {
+                    let body = [
+                        65, 0, 66, 0, 2, 3, 0, literal, 0, 65, 1, 14, 1, order[0], order[1], 11, 0,
+                    ];
+                    assert_eq!(
+                        expr(&[], &[], &[outer, suffix], &body),
+                        suffix == 127 && literal == 65
+                    );
+                }
+            }
+        }
+    }
+}
+
+// Segment lifetime at execution is independent of its type at validation.
+fn segment_modes() {
+    for f in 0..=7 {
+        let mut segment = vec![1, f];
+        if f % 4 == 2 {
+            segment.push(0);
+        }
+        if f % 2 == 0 {
+            segment.extend([65, 0, 11]);
+        }
+        if f % 4 != 0 {
+            segment.push(if f < 4 { 0 } else { 112 });
+        }
+        if f < 4 {
+            segment.extend([1, 0]);
+        } else {
+            segment.extend([1, 210, 0, 11]);
+        }
+        for dst in 0..=4 {
+            for opcode in [65, 66] {
+                let code = [opcode, 0, 65, 0, 65, 1, 252, 12, 0, dst];
+                assert_eq!(
+                    expr(TABLES, &segment, &[], &code),
+                    (dst == 0 && opcode == 65) || (dst == 1 && opcode == 66)
+                );
+            }
+        }
+        assert!(expr(TABLES, &segment, &[], &[252, 13, 0]));
+        assert!(!expr(TABLES, &segment, &[], &[252, 13, 1]));
+    }
+}
+
 pub fn run() {
+    partial_branches();
+    segment_modes();
     table_types();
     elements();
     calls();

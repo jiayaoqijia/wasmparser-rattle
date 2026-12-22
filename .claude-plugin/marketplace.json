@@ -1,0 +1,11 @@
+{
+  "name": "wasmparser-rattle",
+  "owner": { "name": "jiayaoqijia" },
+  "plugins": [
+    {
+      "name": "wasmparser-rattle",
+      "source": "./",
+      "description": "Read WebAssembly core modules incrementally and check the supported numeric, memory and table profile."
+    }
+  ]
+}

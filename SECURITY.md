@@ -1,6 +1,6 @@
 # Security
 
-This private research project is unaudited. Do not use it to decide whether untrusted modules are safe to run.
+This research preview is unaudited. Do not use it to decide whether untrusted modules are safe to run.
 The event parser reads section envelopes. It deliberately leaves most payloads opaque and accepts unknown IDs
 below 128. The validator recognizes a restricted module grammar. A rejection can mean an unsupported feature.
 
@@ -21,7 +21,7 @@ compiler defects, external code or suitability as a sandbox.
 The table profile validates declarations and instructions without allocating a WebAssembly table or
 executing any code. It cannot establish successful initialization, a non-null slot or the dynamic type
 of a callee. The raw branch reader collects target depths. Checking many targets with long signatures
-can require substantial CPU time and temporary allocations. Enforce separate limits on module size,
+can require substantial CPU time and temporary allocations. Indexed label checks copy each signature. Enforce separate limits on module size,
 function body size, CPU and memory before using any reader.
 
 Test the executables with the intended process limits. On the Linux test guest a 256 MiB virtual
@@ -36,5 +36,6 @@ trusted context tables. Standalone memory, global and table section readers chec
 and assume a valid imported prefix. They do not revalidate arbitrary type vectors. Never treat a raw field read or
 an End event as proof of valid declarations. Reject unsupported sections in any broader application.
 
-Report problems privately to the maintainer. Include a minimal synthetic example, expected result and revision.
+Use [private vulnerability reporting](https://github.com/jiayaoqijia/wasmparser-rattle/security/advisories/new)
+when available, or contact the maintainer privately. Include a minimal synthetic example, expected result and revision.
 Keep credentials, production inputs and personal data out of reports.

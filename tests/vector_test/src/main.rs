@@ -129,6 +129,11 @@ fn scalar_boundaries() {
 }
 
 fn table_boundaries() {
+    // This profile uses the shorthand spelling only.
+    for ty in [112, 111] {
+        assert_eq!(fun_tables::tables(&[1, 99, ty, 0, 0], vec![]), None);
+        assert_eq!(elements::segments(&[1, 5, 99, ty, 0], &[], &[], 0), None);
+    }
     assert_eq!(fun_tables::read(&[112, 0, 1], usize::MAX), None);
     assert_eq!(fun_tables::limits(5, u64::MAX, Some(u64::MAX)), Some(126));
     assert_eq!(fun_tables::limits(1, u32::MAX as u64, Some(1 << 32)), None);
@@ -801,13 +806,13 @@ fn main() {
         counts,
         [
             9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986, 10594, 3614, 8, 24,
-            2, 5523, 58, 36, 129
+            2, 5683, 58, 36, 129
         ]
     );
     assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
     assert_eq!(accepted_scalar, 633);
     assert_eq!(accepted_core, 657);
-    assert_eq!(accepted_tables, 484);
+    assert_eq!(accepted_tables, 516);
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",

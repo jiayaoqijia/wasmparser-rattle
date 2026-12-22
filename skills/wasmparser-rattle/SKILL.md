@@ -7,9 +7,10 @@ license: GPL-3.0-only
 # wasmparser-rattle
 
 Check the [README](../../README.md) and [proof boundaries](../../SOUNDNESS.md) first.
-This is a private partial implementation. Use a separate complete validator for general WebAssembly.
+This port supports a restricted numeric core profile. Use a separate complete validator for general WebAssembly.
 
-Use the local checkout with a shared built Rattle checkout. The module name is `wasmparser_rattle`.
+Use x86-64 Linux and a sibling Rattle checkout pinned at
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`. The module name is `wasmparser_rattle`.
 Add dependencies for the required targets only.
 
 | Target | Operation |
@@ -47,5 +48,7 @@ clauses before slicing. The extended validator contract refers to `Rattle.module
 The widest validator refers to `Rattle.table_validation.specs.validate`. It excludes atomics, reference
 signatures, shared tables and compact imports. Reference operands are transient. Direct body checkers rely on previously validated
 context tables. Use BinaryReader's `read_core_operator` for the wider opcode set. It yields raw bits and preserves the cursor on failure.
-See [the example](../../example/src/main.rt) and run the documented Linux build and comparator whenever
-adding a production.
+Read table and branch instructions with `table_ops::read`. Include the default depth when interpreting
+a branch table. Table and element declarations accept the one-byte reference shorthands only.
+Use [the example](../../example/src/main.rt) and run the documented full Linux build and locked
+comparison. Inspect any disagreement separately from the two expected typed-select exclusions.

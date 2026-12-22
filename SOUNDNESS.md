@@ -103,11 +103,12 @@ compiler, standard library contracts and the target's execution assumptions. See
     combines the module parser, declaration tables, effective-size accounting and extended body checker.
     A missing data count acts as zero for memory.init and data.drop. The module parser separately checks
     the declared count if present, including at end of input.
-
 20. [Table declarations](fun_tables/specs/Lib.antt) check the address type, limits and supported
     nullable references. [Element segments](elements/specs/Lib.antt) use the checked global initializer
     for active offsets and traverse each index or expression with a decreasing count. Successful reads
     place the item interval within the supplied slice. They make no assertion about table contents.
+    For function-index vectors the returned reference byte is 112. Upstream can distinguish non-null
+    function references. The supported destination tables admit nullable references only.
 21. [Instruction decoding](table_ops/specs/Lib.antt) extends the core tuple with branch targets. Each
     successful immediate read advances. The branch-vector length agrees with its declared count and
     is bounded by 7,654,321. Resolving the [branch labels](branch_table/specs/Lib.antt) checks their
@@ -154,6 +155,8 @@ bulk operations and both sides of the cumulative type charge boundary for global
 The [table generator](tests/oracle/src/tables.rs) compares upstream module decisions over table and
 element encodings, mixed declarations, indirect calls and nested branch tables. Separate records use
 the pinned table and element readers on accepted entries. The raw operator tests include truncated
-and padded immediates. The wider checker also replays earlier module comparisons.
+and padded immediates. The wider checker also replays earlier module comparisons. The table cases
+exercise matching and mismatching concrete suffixes of partially unreachable multi-result labels.
+They also check the static types of all segment modes independently of their runtime lifetime.
 
 No general equivalence under arbitrary rechunking, runtime bound, allocation guarantee or independent audit is claimed.

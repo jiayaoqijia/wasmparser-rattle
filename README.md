@@ -1,16 +1,45 @@
+<img src="docs/logo.svg" width="88" alt="WebAssembly section reader">
+
 # wasmparser-rattle
 
-<img src="docs/logo.svg" width="88" alt="Section reader">
+[Build and compare](#quickstart) · [Read a chunk](#incremental-parsing) ·
+[Validate tables](#checking-modules-with-tables) · [Proofs and tests](#proofs-and-tests) ·
+[Security](SECURITY.md) · [GPL-3.0-only](LICENSE)
 
-**Partial, private research port.** Parse a WebAssembly core module a chunk at a time, inspect its
-declarations and instructions, or check modules with scalar functions, memories, globals and tables.
-The widest validator handles i32, i64, f32 and f64, multiple results, structured control, multi-memory
-and bulk memory. It checks indirect calls, table instructions, element segments and branch tables.
-Reference declarations in function signatures, SIMD and components remain outside the profile.
-Unaudited and unsuitable for production.
+Parse WebAssembly core binaries incrementally, inspect sections and instructions, or check a complete
+module. This is a **partial port** of [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
+It has its own Rattle API.
 
-The upstream reference is [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
-The public APIs below are specific to this port.
+> **Research preview.** The library and compiler are unaudited and unsuitable for production.
+> Use controlled input. A complete parse can still describe an invalid module. A failed check can mean
+> an unsupported feature. Never use this port to decide whether to execute untrusted code.
+
+| Scope | Coverage |
+|---|---|
+| Widest profile | `table_validation::validate` checks core modules with i32, i64, f32 and f64 signatures, structured control, multiple results, memories, globals, tables, indirect calls and branch tables. |
+| Limits | At most 4,096 exports, 100 memories, 100,000 tables and 7,654,321 bytes per function body. Limit input size, retained chunks, CPU and memory separately. |
+| Missing | Components, reference signatures, SIMD, exceptions, GC, tail calls, atomics, feature configuration and [other exclusions](#missing-coverage). |
+| Proved | Byte decoding, successful read bounds, parser transitions, operand checks and validation decisions against the stated AnTT models. |
+| Tested | Agreement with the pinned Rust crate on synthetic fixtures. The example and Rust test harness exercise the API. There is no proof of general upstream equivalence. |
+
+## Quickstart
+
+Use x86-64 Linux with AVX2, Bazel 9.3.1, Rust 1.97 and a built
+[Rattle checkout](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
+beside this checkout. From this directory run
+
+```bash
+set -eu
+bazel build //...
+bazel-bin/example/example
+mkdir -p build
+cargo run --locked --manifest-path tests/oracle/Cargo.toml > build/vectors
+bazel-bin/tests/vector_test/vector_test build/vectors
+```
+
+The build must exit successfully. The example inspects four modules without executing them.
+Expect `72432 passed, 0 failed` from the replay. That count includes two explicitly checked differences
+in the raw typed-select grammar. See [the proof boundary](SOUNDNESS.md).
 
 ## Incremental parsing
 
@@ -79,6 +108,19 @@ The example checks these functions without executing them. Field indices are byt
 
 ## Checking modules with tables
 
+```mermaid
+flowchart LR
+    Input[Module bytes] --> Reader[Ordered section and body events]
+    Reader --> Types[Function signatures]
+    Reader --> Entries[Imports, definitions and exports]
+    Types --> Context[Checked declaration tables]
+    Entries --> Context
+    Context --> Elements[Active, passive and declared segments]
+    Elements --> Body[Function body checks]
+    Body --> Stack[Control frames and operand types]
+    Stack --> Decision[Complete module decision]
+```
+
 Use `table_validation::validate(module)` for the widest profile. It extends the memory and global checker
 below. A function can use `call_indirect` through a nullable function table. For example, the bytes
 `11 02 01` refer to type index 2 and table index 1. The checker removes the slot index from the operand
@@ -97,7 +139,9 @@ will occupy that slot or whether the call will trap.
 | `table_control::validate` | One function body given validated scalar, storage, table and element contexts |
 
 Table declarations use funcref (112) or externref (111), default null initialization and i32 (127)
-or i64 (126) addresses. Each limit must fit the address width. Shared tables are excluded. The profile
+or i64 (126) addresses. Each limit must fit the address width. Shared tables are excluded.
+Table and element types require the single-byte shorthands `70` and `6f` in hexadecimal.
+The equivalent explicit reference spellings `63 70` and `63 6f` are outside this grammar. The profile
 allows up to 100,000 tables, 100,000 element segments and ten million items per segment. Each imported
 or exported table adds one to the aggregate type size. Active segments require the table's address
 type in the offset expression and its reference type in the element list. The segment reader handles
@@ -247,37 +291,23 @@ The listed fixtures test agreement with the pinned Rust crate. See [SOUNDNESS.md
 | [Imports and exports](core_externals/specs/Lib.antt) and [module validation](core_validation/specs/Lib.antt) | Mixed index spaces, charges and exact module decisions | 10,594 additional modules, 657 accepted by Rust |
 | [Tables](fun_tables/specs/Lib.antt) and [elements](elements/specs/Lib.antt) | Limits, reference and offset types, function indices and item ranges | 58 table types and 36 element segments |
 | [Instructions](table_ops/specs/Lib.antt), [stack](table_stack/specs/Lib.antt) and [branch tables](branch_table/specs/Lib.antt) | Immediates, label depths, stack effects and address widths | 129 additional instruction reads |
-| [External declarations](table_externals/specs/Lib.antt), [control](table_control/specs/Lib.antt) and [table validation](table_validation/specs/Lib.antt) | Index spaces, block transitions and module decisions | 5,523 additional modules, 484 accepted by Rust |
+| [External declarations](table_externals/specs/Lib.antt), [control](table_control/specs/Lib.antt) and [table validation](table_validation/specs/Lib.antt) | Index spaces, block transitions and module decisions | 5,683 additional modules, 516 accepted by Rust |
 
-The pinned oracle generates 72,272 records. Two capture expected differences for select with zero or two
+The pinned oracle generates 72,432 records. Two capture expected differences for select with zero or two
 result types. The upstream reader decodes these forms and validation rejects them. This port's readers
-reject them immediately without advancing. The other 72,270 records compare supported cases.
-These include repeats, accepted and rejected
-modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
+reject them immediately without advancing. The other 72,430 records compare supported cases.
+These include repeats, accepted and rejected modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
 branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight initial records
 exercise the aggregate size limit on imported and exported signatures. Eight more test the one-unit cost
 of a global or memory import and export. Another 124 cases vary the relative sizes of the three import
 spaces, the start and export indices, and data indices in modules with active and passive segments.
-Additional assertions exercise retained cursors and out-of-range input. The scalar validator also checks the 1,175 original and
+The table cases include mixed-width tables, partially concrete unreachable branch operands and
+table.init with active, passive or declared segments. Additional assertions exercise retained
+cursors and out-of-range input. The scalar validator also checks the 1,175 original and
 1,950 extended cases. For each opcode 0x45 through 0xc4 the generator compares all one-input and
 two-input scalar combinations with each scalar result type. The Rust validator accepts exactly one
 combination per opcode. The widest checker also replays all earlier validation cases. No independent
 audit has been completed.
-
-## Quickstart
-
-Use x86-64 Linux with AVX2, Bazel 9.3.1, Rust 1.97 and a built
-[Rattle checkout](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
-beside this checkout. From this directory run
-
-```bash
-set -eu
-bazel build //...
-bazel-bin/example/example
-mkdir -p build
-cargo run --locked --manifest-path tests/oracle/Cargo.toml > build/vectors
-bazel-bin/tests/vector_test/vector_test build/vectors
-```
 
 ## Resource probes
 
@@ -285,7 +315,7 @@ The linked replay binary also accepts `--measure calls 16` or `--measure branche
 Choose 1, 16 or 128 result types. Each synthetic module contains 512 calls or 512 shallow indexed
 branches. The probe reports median elapsed nanoseconds per scalar validation over 17 groups of five
 and the process high-water resident set from Linux. The modules use unreachable to clear the stack
-between operations. The probe validates both module profiles once before timing the scalar checker.
+between operations. The probe checks the scalar and memory profiles once before timing the scalar checker.
 
 Both the example and a probe process terminated by signal under a 256 MiB virtual address-space
 limit on the test guest. They ran under a 2 GiB limit. See [SECURITY.md](SECURITY.md) before choosing
@@ -296,13 +326,13 @@ resource limits for another environment.
 The widest validator omits tail calls, typed reference signatures, shared tables, expression-initialized
 table declarations, ref.func in function bodies, arbitrary heap types,
 GC, SIMD, exceptions, compact imports, custom page sizes, atomic instructions, shared globals, components
-and configurable proposals. Some unsupported declarations have field readers. The memory and global profile excludes tables, elements, branch tables and indirect calls.
-The scalar-only validator
-excludes memory operations, globals, data and saturating conversions. The i32 profiles are narrower.
+and configurable proposals. Some unsupported declarations have field readers. The memory and global profile excludes
+tables, elements, branch tables and indirect calls. The scalar-only validator excludes memory operations,
+globals, data and saturating conversions. The i32 profiles are narrower.
 The module reader can still reach End on an invalid module.
 Errors lack upstream locations and need-more-data hints.
-The profile caps exports at 4,096, below Rust's one million. API and feature compatibility, full
-conformance testing and independent review remain open.
+The profile caps exports at 4,096, below Rust's one million. Full conformance testing and API
+compatibility remain open.
 
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Skill](skills/wasmparser-rattle/SKILL.md) ·
 [GPL-3.0-only](LICENSE) · [Third-party material](THIRD_PARTY.md)
