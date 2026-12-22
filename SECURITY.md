@@ -8,7 +8,8 @@ Pass a trustworthy end-of-input indication and keep the unconsumed bytes for the
 input and retained buffer before reading. An advertised length can be much larger than the available bytes.
 The program does not allocate the declared payload in advance. The extended validator stores signatures,
 control frames and export names. Export uniqueness can require quadratic comparisons up to the profile cap
-of 4,096 entries. Set CPU and memory limits independently. Decoding memory limits provides no assurance
+of 4,096 entries. The validator omits the upstream aggregate type-size cap on imports
+and exports. Set CPU and memory limits independently. Decoding memory limits provides no assurance
 that allocating such a memory is valid or affordable. Proofs cover arithmetic, indexing, progress for
 successful integer and operator reads, and the stated transitions. They do not cover process resource exhaustion,
 compiler defects, external code or suitability as a sandbox.

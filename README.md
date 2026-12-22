@@ -143,7 +143,10 @@ The extended validator omits non-i32 values, memory operations and declarations,
 data and element segments, indirect calls, branch tables, typed select, indexed block types, exceptions,
 SIMD, components and configurable proposals. Some of these have field readers. The module reader
 can still reach End on an invalid module. Errors lack upstream locations and need-more-data hints.
-The APIs and limits differ from Rust. Full conformance testing and independent review remain open.
+The profile applies different resource limits from Rust. In a separate boundary probe with the same
+1,000-parameter function type imported 999 times, this profile accepted the module and wasmparser
+rejected it for exceeding the aggregate type-size limit. That probe is outside the 36,443 records above.
+The profile also rejects more than 4,096 exports. Full conformance testing and independent review remain open.
 
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Skill](skills/wasmparser-rattle/SKILL.md) ·
 [GPL-3.0-only](LICENSE) · [Third-party material](THIRD_PARTY.md)
