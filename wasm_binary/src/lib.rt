@@ -1,0 +1,73 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn widen(n: u32, width: u32, signed: bool) -> u32
+    requires { n < width }
+    ensures { result ≡ specs.widen n width signed }
+{
+    if signed && n >= width / 2 { (4294967296u64 - width as u64 + n as u64) as u32 } else { n }
+}
+
+fn fifth(xs: &[u8], i: usize, low: u32, signed: bool) -> (u8, u32, usize)
+    requires { low < 268435456 }
+    ensures exact { result ≡ specs.fifth xs.now i low signed }
+    ensures bounds { result.0 ≡ 2 → (result.2 ≡ i + 1) × (result.2 ≤ length xs.now) }
+{
+    if i >= xs.len() { return (0, 0, 0); }
+    let b = xs[i];
+    let ok = if signed { b < 8 || (b >= 120 && b < 128) } else { b < 16 };
+    if !ok { return (1, 0, 0); }
+    (2, low + 268435456 * (b % 16) as u32, i + 1)
+}
+
+fn tail(xs: &[u8], i: usize, low: u32, signed: bool) -> (u8, u32, usize)
+    requires { low < 16384 }
+    ensures exact { result ≡ specs.tail xs.now i low signed }
+    ensures bounds { result.0 ≡ 2 → (i < result.2) × (result.2 ≤ i + 3) × (result.2 ≤ length xs.now) }
+{
+    if i >= xs.len() { return (0, 0, 0); }
+    let a = xs[i];
+    let three = low + 16384 * (a % 128) as u32;
+    if a < 128 { return (2, widen(three, 2097152, signed), i + 1); }
+    if i + 1 >= xs.len() { return (0, 0, 0); }
+    let b = xs[i + 1];
+    let four = three + 2097152 * (b % 128) as u32;
+    if b < 128 { return (2, widen(four, 268435456, signed), i + 2); }
+    fifth(xs, i + 2, four, signed)
+}
+
+/// Status 0 needs more bytes, 1 is malformed, 2 is complete.
+/// For signed reads, the value is the two's complement bit pattern.
+pub fn read32(xs: &[u8], i: usize, signed: bool) -> (u8, u32, usize)
+    ensures exact { result ≡ specs.read32 xs.now i signed }
+    ensures bounds { result.0 ≡ 2 → (i < result.2) × (result.2 ≤ i + 5) × (result.2 ≤ length xs.now) }
+{
+    if i >= xs.len() { return (0, 0, 0); }
+    let a = xs[i];
+    if a < 128 { return (2, widen(a as u32, 128, signed), i + 1); }
+    if i + 1 >= xs.len() { return (0, 0, 0); }
+    let b = xs[i + 1];
+    let two = (a % 128) as u32 + 128 * (b % 128) as u32;
+    if b < 128 { return (2, widen(two, 16384, signed), i + 2); }
+    tail(xs, i + 2, two, signed)
+}
+
+pub fn number(xs: &[u8], i: usize, signed: bool) -> Option<(u32, usize)>
+    ensures exact { result ≡ specs.number xs.now i signed }
+    ensures bounds { (n : _) → result ≡ Some n → (i < n.1) × (n.1 ≤ length xs.now) }
+{
+    let n = read32(xs, i, signed);
+    if n.0 == 2 { Some((n.1, n.2)) } else { None }
+}
+
+/// Return the half-open byte range after a u32 length prefix.
+pub fn block(xs: &[u8], i: usize) -> Option<(usize, usize)>
+    ensures exact { result ≡ specs.block xs.now i }
+    ensures bounds { (n : _) → result ≡ Some n → (i < n.0) × (n.0 ≤ n.1) × (n.1 ≤ length xs.now) }
+{
+    let (len, start) = number(xs, i, false)?;
+    if len as usize > xs.len() - start { return None; }
+    Some((start, start + len as usize))
+}

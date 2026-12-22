@@ -1,0 +1,8 @@
+[package]
+name = "wasmparser-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wasmparser = { version = "=0.264.0", default-features = false, features = ["std", "validate"] }

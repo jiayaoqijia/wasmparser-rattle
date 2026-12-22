@@ -1,0 +1,60 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- A complete integer is (2, value modulo 2^32, first unread offset).
+-- A short prefix is (0, 0, 0). Illegal extension bits give (1, 0, 0).
+abbrev pub Integer : Type 0
+Integer = ℕ × ℕ × ℕ
+
+abbrev pub widen : ℕ → ℕ → Bool → ℕ
+widen n width signed = cond (signed && leb (width / 2) n) (2 ^ 32 - width + n) n
+
+-- The fifth group has four data bits. Require all unused bits to
+-- repeat the sign bit for s32, or be zero for u32.
+abbrev pub fifth : Bytes → ℕ → ℕ → Bool → Integer
+fifth xs i low signed =
+    let b = get_or xs i 0 in
+    let ok = cond signed (ltb b 8 || (leb 120 b && ltb b 128)) (ltb b 16) in
+    cond (leb (length xs) i) (0, 0, 0)
+         (cond ok (2, low + 268435456 * (b % 16), i + 1) (1, 0, 0))
+
+abbrev pub tail : Bytes → ℕ → ℕ → Bool → Integer
+tail xs i low signed =
+    let a = get_or xs i 0 in
+    let b = get_or xs (i + 1) 0 in
+    let three = low + 16384 * (a % 128) in
+    let four = three + 2097152 * (b % 128) in
+    cond (leb (length xs) i) (0, 0, 0)
+    (cond (ltb a 128) (2, widen three 2097152 signed, i + 1)
+    (cond (leb (length xs) (i + 1)) (0, 0, 0)
+    (cond (ltb b 128) (2, widen four 268435456 signed, i + 2)
+        (fifth xs (i + 2) four signed))))
+
+abbrev pub read32 : Bytes → ℕ → Bool → Integer
+read32 xs i signed =
+    let a = get_or xs i 0 in
+    let b = get_or xs (i + 1) 0 in
+    let two = a % 128 + 128 * (b % 128) in
+    cond (leb (length xs) i) (0, 0, 0)
+    (cond (ltb a 128) (2, widen a 128 signed, i + 1)
+    (cond (leb (length xs) (i + 1)) (0, 0, 0)
+    (cond (ltb b 128) (2, widen two 16384 signed, i + 2)
+        (tail xs (i + 2) two signed))))
+
+abbrev pub number : Bytes → ℕ → Bool → Option (ℕ × ℕ)
+number xs i signed =
+    let n = read32 xs i signed in cond (eqb n.0 2) (Some (n.1, n.2)) None
+
+abbrev pub block : Bytes → ℕ → Option (ℕ × ℕ)
+block xs i =
+    elim (number xs i false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (n.1 + n.0) (length xs)) (Some (n.1, n.1 + n.0)) None
+    ]

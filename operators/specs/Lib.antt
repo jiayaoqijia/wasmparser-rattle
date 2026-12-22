@@ -1,0 +1,65 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub plain : ℕ → Bool
+plain op =
+    leb op 1 || eqb op 5 || eqb op 11 || eqb op 15 || eqb op 26 || eqb op 27 ||
+    (leb 69 op && leb op 196)
+
+abbrev pub indexed : ℕ → Bool
+indexed op =
+    eqb op 12 || eqb op 13 || eqb op 16 || (leb 32 op && leb op 38)
+
+abbrev pub read : Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+read xs i =
+    let op = get_or xs i 0 in
+    cond (leb (length xs) i) None
+    (cond (plain op) (Some (op, 0, i + 1))
+    (cond (indexed op || eqb op 65)
+       (elim (wire.number xs (i + 1) (eqb op 65)) [
+          | None ↦ None
+          | Some n ↦ Some (op, n.0, n.1)
+        ]) None))
+
+-- Stack typing for a straight-line i32 fragment. The parameter count
+-- gives the legal local indices. No extra locals are declared.
+abbrev pub effect : ℕ → ℕ → ℕ → ℕ → Option ℕ
+effect op imm d arity =
+    cond (eqb op 1) (Some d)
+    (cond (eqb op 65 || (eqb op 32 && ltb imm arity)) (Some (d + 1))
+    (cond (eqb op 26 || (eqb op 33 && ltb imm arity)) (cond (leb 1 d) (Some (d - 1)) None)
+    (cond (eqb op 69 || (leb 103 op && leb op 105) || (eqb op 34 && ltb imm arity))
+         (cond (leb 1 d) (Some d) None)
+    (cond ((leb 70 op && leb op 79) || (leb 106 op && leb op 120))
+         (cond (leb 2 d) (Some (d - 1)) None)
+    (cond (eqb op 27 && leb 3 d) (Some (d - 2)) None)))))
+
+abbrev pub run : Bytes → Bytes → ℕ → ℕ → ℕ → Bool
+run [] _ _ _ _ = false
+run (_ ∷ fs) xs i d arity =
+    elim (read xs i) [
+      | None ↦ false
+      | Some p ↦ cond (eqb p.0 11) (eqb d 1 && eqb p.2 (length xs))
+        (elim (effect p.0 p.1 d arity) [
+          | None ↦ false
+          | Some n ↦ run fs xs p.2 n arity
+        ])
+    ]
+
+abbrev pub check : Bytes → ℕ → ℕ → Bool
+check xs start arity = run xs xs start 0 arity
+
+abbrev pub validate_i32 : Bytes → ℕ → Bool
+validate_i32 xs arity =
+    elim (wire.number xs 0 false) [
+      | None ↦ false
+      | Some n ↦ eqb n.0 0 && check xs n.1 arity
+    ]

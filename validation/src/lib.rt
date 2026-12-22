@@ -1,0 +1,105 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn all(xs: &[u8], k: u8) -> bool
+    ensures { result ≡ specs.all xs.now k }
+{
+    for &b in xs { if b != k { return false; } }
+    true
+}
+
+fn signature(xs: &[u8]) -> Option<u32>
+    ensures { result ≡ specs.signature xs.now }
+{
+    if xs.len() < 5 || xs[0] != 1 || xs[1] != 96 { return None; }
+    let n = xs[2] as usize;
+    if n >= 128 || xs.len() != 5 + n { return None; }
+    if xs[3 + n] != 1 || xs[4 + n] != 127 { return None; }
+    if !all(xs.split_at(3).1.split_at(n).0, 127) { return None; }
+    Some(n as u32)
+}
+
+fn declarations(xs: &[u8]) -> Option<u32>
+    ensures { result ≡ specs.declarations xs.now }
+{
+    let (n, start) = wasm_binary::number(xs, 0, false)?;
+    if xs.len() - start != n as usize || !all(xs.split_at(start).1, 0) { return None; }
+    Some(n)
+}
+
+fn bodies(xs: &[u8], arity: u32, count: u32) -> bool
+    ensures { result ≡ specs.bodies xs.now arity count }
+{
+    let mut rest = xs;
+    let mut left = count;
+    for &fuel in xs {
+        if left == 0 { return rest.is_empty(); }
+        let (i, j) = match wasm_binary::block(rest, 0) {
+            None => return false,
+            Some(p) => p,
+        };
+        if !operators::validate_i32(rest.split_at(i).1.split_at(j - i).0, arity) { return false; }
+        rest = rest.split_at(j).1;
+        left -= 1;
+    }
+    rest.is_empty() && left == 0
+}
+
+fn code(xs: &[u8], arity: u32, count: u32) -> bool
+    ensures { result ≡ specs.code xs.now arity count }
+{
+    match wasm_binary::number(xs, 0, false) {
+        None => false,
+        Some((n, i)) => n == count && bodies(xs.split_at(i).1, arity, count),
+    }
+}
+
+fn section(xs: &[u8], id: u8) -> Option<(&[u8], &[u8])>
+    ensures { (elim result [ None ↦ None | Some p ↦ Some (p.0.now, p.1.now) ]) ≡ specs.section xs.now id }
+{
+    if xs.is_empty() || xs[0] != id { return None; }
+    let (i, j) = wasm_binary::block(xs, 1)?;
+    Some((xs.split_at(i).1.split_at(j - i).0, xs.split_at(j).1))
+}
+
+fn check_code(xs: &[u8], arity: u32, count: u32) -> bool
+    ensures { result ≡ specs.check_code xs.now arity count }
+{
+    match section(xs, 10) {
+        None => false,
+        Some((data, rest)) => rest.is_empty() && code(data, arity, count),
+    }
+}
+
+fn functions(xs: &[u8], arity: u32) -> bool
+    ensures { result ≡ specs.functions xs.now arity }
+{
+    let (data, rest) = match section(xs, 3) {
+        None => return false,
+        Some(p) => p,
+    };
+    match declarations(data) {
+        None => false,
+        Some(n) => check_code(rest, arity, n),
+    }
+}
+
+/// Restricted module grammar: one i32 signature, function declarations
+/// of that type and a matching code section. No other sections.
+pub fn validate(xs: &[u8]) -> bool
+    ensures { result ≡ specs.validate xs.now }
+{
+    let mut parser = wasmparser::Parser::new();
+    let h = parser.parse(xs, true);
+    if h.0 != 2 { return false; }
+    let (data, rest) = match section(xs.split_at(h.3).1, 1) {
+        None => return false,
+        Some(p) => p,
+    };
+    match signature(data) {
+        None => false,
+        Some(a) => functions(rest, a),
+    }
+}

@@ -1,0 +1,12 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.operators.crate.given {𝓁} as ask
+use Rattle.operators.specs as spec
+
+abbrev pub check : ask.check-given
+check = record {
+    loop-fuel = λ a. (spec.run a.fuel-iterator a.xs.now a.i a.depth a.arity ≡ spec.check a.xs.now a.start a.arity)
+        × (a.depth ≤ a.i) × (a.i ≤ length a.xs.now);
+}

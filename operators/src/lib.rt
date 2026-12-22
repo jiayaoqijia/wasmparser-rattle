@@ -1,0 +1,82 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn plain(op: u8) -> bool
+    ensures { result ≡ specs.plain op }
+{
+    op <= 1 || op == 5 || op == 11 || op == 15 || op == 26 || op == 27 ||
+    (op >= 69 && op <= 196)
+}
+
+fn indexed(op: u8) -> bool
+    ensures { result ≡ specs.indexed op }
+{
+    op == 12 || op == 13 || op == 16 || (op >= 32 && op <= 38)
+}
+
+/// Return (opcode, immediate bits or zero, next offset). The input is
+/// an operator stream, without its local declaration prefix.
+pub fn read(xs: &[u8], i: usize) -> Option<(u8, u32, usize)>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures progress { (p : _) → result ≡ Some p → (i < p.2) × (p.2 ≤ length xs.now) }
+{
+    if i >= xs.len() { return None; }
+    let op = xs[i];
+    if plain(op) { return Some((op, 0, i + 1)); }
+    if !indexed(op) && op != 65 { return None; }
+    let (v, end) = wasm_binary::number(xs, i + 1, op == 65)?;
+    Some((op, v, end))
+}
+
+fn effect(op: u8, imm: u32, d: usize, arity: u32) -> Option<usize>
+    requires { d < 2 ^ 64 - 1 }
+    ensures exact { result ≡ specs.effect op imm d arity }
+    ensures growth { (n : _) → result ≡ Some n → n ≤ d + 1 }
+{
+    if op == 1 { return Some(d); }
+    if op == 65 || (op == 32 && imm < arity) { return Some(d + 1); }
+    if op == 26 || (op == 33 && imm < arity) {
+        return if d >= 1 { Some(d - 1) } else { None };
+    }
+    if op == 69 || (op >= 103 && op <= 105) || (op == 34 && imm < arity) {
+        return if d >= 1 { Some(d) } else { None };
+    }
+    if (op >= 70 && op <= 79) || (op >= 106 && op <= 120) {
+        return if d >= 2 { Some(d - 1) } else { None };
+    }
+    if op == 27 && d >= 3 { Some(d - 2) } else { None }
+}
+
+fn check(xs: &[u8], start: usize, arity: u32) -> bool
+    requires { start ≤ length xs.now }
+    ensures { result ≡ specs.check xs.now start arity }
+{
+    let mut i = start;
+    let mut depth = 0usize;
+    for &fuel in xs {
+        let (op, imm, end) = match read(xs, i) {
+            None => return false,
+            Some(p) => p,
+        };
+        if op == 11 { return depth == 1 && end == xs.len(); }
+        depth = match effect(op, imm, depth, arity) {
+            None => return false,
+            Some(n) => n,
+        };
+        i = end;
+    }
+    false
+}
+
+/// One function body including a zero local-group count. All parameters
+/// and the single result have type i32. Unsupported instructions fail.
+pub fn validate_i32(xs: &[u8], arity: u32) -> bool
+    ensures { result ≡ specs.validate_i32 xs.now arity }
+{
+    match wasm_binary::number(xs, 0, false) {
+        None => false,
+        Some((count, start)) => count == 0 && check(xs, start, arity),
+    }
+}

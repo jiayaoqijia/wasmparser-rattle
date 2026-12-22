@@ -1,0 +1,87 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.wasmparser.specs as parser
+use Rattle.operators.specs as ops
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub all : Bytes → ℕ → Bool
+all [] _ = true
+all (b ∷ bs) k = eqb b k && all bs k
+
+-- One type with at most 127 i32 parameters and a single i32 result.
+abbrev pub signature : Bytes → Option ℕ
+signature xs =
+    let n = get_or xs 2 0 in
+    cond (eqb (length xs) (5 + n) && eqb (get_or xs 0 0) 1 && eqb (get_or xs 1 0) 96
+       && ltb n 128 && all (take n (drop 3 xs)) 127
+       && eqb (get_or xs (3 + n) 0) 1 && eqb (get_or xs (4 + n) 0) 127) (Some n) None
+
+abbrev pub declarations : Bytes → Option ℕ
+declarations xs =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some p ↦ cond (eqb (length xs) (p.1 + p.0) && all (drop p.1 xs) 0) (Some p.0) None
+    ]
+
+abbrev pub run : Bytes → Bytes → ℕ → ℕ → Bool
+run [] xs _ count = eqb (length xs) 0 && eqb count 0
+run (_ ∷ fs) xs a count =
+    cond (eqb count 0) (eqb (length xs) 0)
+    (elim (wire.block xs 0) [
+      | None ↦ false
+      | Some p ↦ ops.validate_i32 (take (p.1 - p.0) (drop p.0 xs)) a
+        && run fs (drop p.1 xs) a (count - 1)
+    ])
+
+abbrev pub bodies : Bytes → ℕ → ℕ → Bool
+bodies xs a count = run xs xs a count
+
+abbrev pub code : Bytes → ℕ → ℕ → Bool
+code xs a count =
+    elim (wire.number xs 0 false) [
+      | None ↦ false
+      | Some p ↦ eqb p.0 count && bodies (drop p.1 xs) a count
+    ]
+
+abbrev pub section : Bytes → ℕ → Option (Bytes × Bytes)
+section xs id =
+    cond (eqb (get_or xs 0 0) id && ltb 0 (length xs))
+    (elim (wire.block xs 1) [
+      | None ↦ None
+      | Some p ↦ Some (take (p.1 - p.0) (drop p.0 xs), drop p.1 xs)
+    ]) None
+
+abbrev pub check_code : Bytes → ℕ → ℕ → Bool
+check_code xs a count =
+    elim (section xs 10) [
+      | None ↦ false
+      | Some p ↦ eqb (length p.1) 0 && code p.0 a count
+    ]
+
+abbrev pub functions : Bytes → ℕ → Bool
+functions xs a =
+    elim (section xs 3) [
+      | None ↦ false
+      | Some p ↦ elim (declarations p.0) [
+        | None ↦ false
+        | Some count ↦ check_code p.1 a count
+        ]
+    ]
+
+abbrev pub validate : Bytes → Bool
+validate xs =
+    let h = parser.event (0, 0, 0) xs true in
+    eqb h.0 2 && elim (section (drop h.3 xs) 1) [
+      | None ↦ false
+      | Some p ↦ elim (signature p.0) [
+          | None ↦ false
+          | Some a ↦ functions p.1 a
+        ]
+    ]

@@ -1,0 +1,15 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.validation.crate.given {𝓁} as ask
+use Rattle.validation.specs as spec
+
+abbrev pub all : ask.all-given
+all = record {
+    loop-b = λ s. spec.all s.b-iterator s.k ≡ spec.all s.xs.now s.k;
+}
+abbrev pub bodies : ask.bodies-given
+bodies = record {
+    loop-fuel = λ s. spec.run s.fuel-iterator s.rest.now s.arity s.left ≡ spec.bodies s.xs.now s.arity s.count;
+}

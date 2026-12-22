@@ -1,0 +1,7 @@
+{
+  "name": "wasmparser-rattle",
+  "version": "0.1.0",
+  "description": "Partial WebAssembly core binary readers and restricted i32 validation in Rattle.",
+  "author": { "name": "jiayaoqijia" },
+  "license": "GPL-3.0-only"
+}

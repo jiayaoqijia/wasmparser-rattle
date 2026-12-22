@@ -1,0 +1,117 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+use std::marker::Model;
+
+pub type Chunk = (u8, u8, usize, usize, u32, usize);
+
+fn invalid() -> Chunk
+    ensures { result ≡ specs.invalid }
+{ (1, 0, 0, 0, 0, 0) }
+
+fn short(eof: bool) -> Chunk
+    ensures { result ≡ specs.short eof }
+{ (if eof { 1 } else { 0 }, 0, 0, 0, 0, 0) }
+
+fn header(xs: &[u8], eof: bool) -> Chunk
+    ensures { result ≡ specs.header xs.now eof }
+    ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) }
+{
+    if xs.len() < 8 { return short(eof); }
+    if xs[0] == 0 && xs[1] == 97 && xs[2] == 115 && xs[3] == 109 &&
+       xs[4] == 1 && xs[5] == 0 && xs[6] == 0 && xs[7] == 0 {
+        return (2, 0, 0, 8, 0, 0);
+    }
+    invalid()
+}
+
+fn code(xs: &[u8], eof: bool, i: usize, budget: usize, first: bool) -> Chunk
+    requires { i ≤ length xs.now }
+    ensures exact { result ≡ specs.code xs.now eof i budget first }
+    ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) × (result.3 ≤ i + budget) }
+    ensures body { result.0 ≡ 5 → (first ≡ false) × (i < result.2) }
+{
+    let (status, n, end) = wasm_binary::read32(xs, i, false);
+    if status == 0 { return short(eof || budget <= xs.len() - i); }
+    if status != 2 || end - i > budget { return invalid(); }
+    let rest = budget - (end - i);
+    if first { return (4, 10, i, end, n, rest); }
+    if n as usize > rest { return invalid(); }
+    if n as usize > xs.len() - end { return short(eof); }
+    (5, 10, end, end + n as usize, 0, 0)
+}
+
+fn section(xs: &[u8], eof: bool) -> Chunk
+    ensures exact { result ≡ specs.section xs.now eof }
+    ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) }
+    ensures kind { result.0 ≢ 5 }
+{
+    if xs.is_empty() {
+        if eof { return (6, 0, 0, 0, 0, 0); }
+        return short(false);
+    }
+    let id = xs[0];
+    if id >= 128 { return invalid(); }
+    let (status, n, end) = wasm_binary::read32(xs, 1, false);
+    if status == 0 { return short(eof); }
+    if status != 2 { return invalid(); }
+    if id == 10 { return code(xs, eof, end, n as usize, true); }
+    if n as usize > xs.len() - end { return short(eof); }
+    (3, id, end, end + n as usize, 0, 0)
+}
+
+#[derive(Drop)]
+pub struct Parser {
+    phase: u8,
+    remaining: u32,
+    budget: usize,
+}
+
+impl Model for Parser {
+    ghost Value = { specs.State };
+    ghost Parser = { λ phase remaining budget. (phase, remaining, budget) };
+}
+
+impl Parser {
+    pub fn new() -> Self
+        ensures { result ≡ (0, 0, 0) }
+    { Self { phase: 0, remaining: 0, budget: 0 } }
+
+    fn event(&self, xs: &[u8], eof: bool) -> Chunk
+        ensures exact { result ≡ specs.event self.now xs.now eof }
+        ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) }
+        ensures body { result.0 ≡ 5 → (0 < self.now.1) × (result.3 ≤ self.now.2) }
+    {
+        if self.phase == 0 { return header(xs, eof); }
+        if self.phase == 3 { return invalid(); }
+        if self.phase == 2 && self.remaining > 0 { return code(xs, eof, 0, self.budget, false); }
+        if self.phase == 2 && self.budget > 0 { return invalid(); }
+        section(xs, eof)
+    }
+
+    /// Pass the unread suffix. On NeedMoreData retain it and append more bytes.
+    /// Output is (kind, section ID, payload start, consumed, body count, body budget).
+    /// Kinds 0 NeedMoreData, 1 error, 2 version, 3 section, 4 code start,
+    /// 5 function body, 6 end. Ordinary sections are opaque.
+    pub fn parse(&mut self, xs: &[u8], eof: bool) -> Chunk
+        ensures exact { result ≡ specs.event self.old xs.now eof }
+        ensures state { self.new ≡ specs.next self.old result }
+        ensures bounds { (result.2 ≤ result.3) × (result.3 ≤ length xs.now) }
+        ensures atomic { result.0 < 2 → self.new ≡ self.old }
+        ensures body { result.0 ≡ 5 → (self.new.1 + 1 ≡ self.old.1) × (self.new.2 + result.3 ≡ self.old.2) }
+    {
+        let c = self.event(xs, eof);
+        if c.0 == 4 {
+            *self = Self { phase: 2, remaining: c.4, budget: c.5 };
+        } else if c.0 == 5 {
+            *self = Self { phase: 2, remaining: self.remaining - 1, budget: self.budget - c.3 };
+        } else if c.0 == 6 {
+            *self = Self { phase: 3, remaining: 0, budget: 0 };
+        } else if c.0 >= 2 {
+            *self = Self { phase: 1, remaining: 0, budget: 0 };
+        }
+        c
+    }
+}

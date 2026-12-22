@@ -1,0 +1,66 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Phase (0 header, 1 sections, 2 code, 3 ended), bodies left, code budget.
+abbrev pub State : Type 0
+State = ℕ × ℕ × ℕ
+abbrev pub Chunk : Type 0
+Chunk = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+abbrev pub invalid : Chunk
+invalid = (1, 0, 0, 0, 0, 0)
+abbrev pub short : Bool → Chunk
+short eof = (cond eof 1 0, 0, 0, 0, 0, 0)
+
+abbrev pub header : Bytes → Bool → Chunk
+header xs eof =
+    cond (ltb (length xs) 8) (short eof)
+    (cond (eqb (get_or xs 0 0) 0 && eqb (get_or xs 1 0) 97 && eqb (get_or xs 2 0) 115
+          && eqb (get_or xs 3 0) 109 && eqb (get_or xs 4 0) 1 && eqb (get_or xs 5 0) 0
+          && eqb (get_or xs 6 0) 0 && eqb (get_or xs 7 0) 0) (2, 0, 0, 8, 0, 0) invalid)
+
+-- A vector count or a function size must fit inside the code section.
+abbrev pub code : Bytes → Bool → ℕ → ℕ → Bool → Chunk
+code xs eof i budget first =
+    let n = wire.read32 xs i false in
+    let used = n.2 - i in
+    let rest = budget - used in
+    cond (eqb n.0 0) (short (eof || leb budget (length xs - i)))
+    (cond (not (eqb n.0 2) || ltb budget used) invalid
+    (cond first (4, 10, i, n.2, n.1, rest)
+    (cond (ltb rest n.1) invalid
+    (cond (ltb (length xs) (n.2 + n.1)) (short eof)
+        (5, 10, n.2, n.2 + n.1, 0, 0)))))
+
+abbrev pub section : Bytes → Bool → Chunk
+section xs eof =
+    let id = get_or xs 0 0 in
+    let n = wire.read32 xs 1 false in
+    cond (eqb (length xs) 0) (cond eof (6, 0, 0, 0, 0, 0) (short false))
+    (cond (leb 128 id) invalid
+    (cond (eqb n.0 0) (short eof)
+    (cond (not (eqb n.0 2)) invalid
+    (cond (eqb id 10) (code xs eof n.2 n.1 true)
+    (cond (ltb (length xs) (n.2 + n.1)) (short eof)
+        (3, id, n.2, n.2 + n.1, 0, 0))))))
+
+abbrev pub event : State → Bytes → Bool → Chunk
+event s xs eof =
+    cond (eqb s.0 0) (header xs eof)
+    (cond (eqb s.0 3) invalid
+    (cond (eqb s.0 2 && ltb 0 s.1) (code xs eof 0 s.2 false)
+    (cond (eqb s.0 2 && ltb 0 s.2) invalid (section xs eof))))
+
+abbrev pub next : State → Chunk → State
+next s c =
+    cond (eqb c.0 4) (2, c.4, c.5)
+    (cond (eqb c.0 5) (2, s.1 - 1, s.2 - c.3)
+    (cond (eqb c.0 6) (3, 0, 0)
+    (cond (leb 2 c.0) (1, 0, 0) s)))
