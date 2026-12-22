@@ -133,7 +133,9 @@ that precede it. The table stores each declared type once.
 survive an empty extension. A fabricated result byte zero acts as a wildcard in the low-level stack
 checker. Module validation rejects zero as a result type. Prefer the complete module entry points for
 external bytes. The same trust boundary applies to `scalar_control::validate_core` and its memory and
-global tables.
+global tables. The standalone `storage_sections::memories` and `storage_sections::globals` functions
+also trust the imported prefix. An empty section returns that prefix even if a caller supplied a bogus
+address or value type. Use the output of `core_externals::imports` for those prefixes.
 
 For example, a function taking i64 and i32 and returning i64 can use the following body.
 
@@ -208,17 +210,18 @@ The listed fixtures test agreement with the pinned Rust crate. See [SOUNDNESS.md
 | [Scalar declarations](scalar_tables/specs/Lib.antt), [operands](scalar_stack/specs/Lib.antt), [control](scalar_control/specs/Lib.antt) and [module checks](scalar_validation/specs/Lib.antt) | Exact typed stack transitions and module decisions | 14,827 additional modules including 633 accepted by Rust |
 | [Memory operations](core_ops/specs/Lib.antt) and [stack effects](core_effects/specs/Lib.antt) | Immediate fields, cursor bounds, alignment, address and value types | 3,614 operation reads |
 | [Storage](storage/specs/Lib.antt) and [sections](storage_sections/specs/Lib.antt) | Page limits, typed initializers and segment ranges | 8 global entries and 24 data segments |
-| [Imports and exports](core_externals/specs/Lib.antt) and [module validation](core_validation/specs/Lib.antt) | Mixed index spaces, charges and exact module decisions | 10,470 additional modules, 615 accepted by Rust |
+| [Imports and exports](core_externals/specs/Lib.antt) and [module validation](core_validation/specs/Lib.antt) | Mixed index spaces, charges and exact module decisions | 10,594 additional modules, 657 accepted by Rust |
 
-The pinned oracle generates 66,402 records. Two capture expected differences for select with zero or two
+The pinned oracle generates 66,526 records. Two capture expected differences for select with zero or two
 result types. The upstream reader decodes these forms and validation rejects them. This port's readers
-reject them immediately without advancing. The other 66,400 records compare supported cases.
+reject them immediately without advancing. The other 66,524 records compare supported cases.
 These include repeats, accepted and rejected
 modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
 branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight initial records
 exercise the aggregate size limit on imported and exported signatures. Eight more test the one-unit cost
-of a global or memory import and export. Additional assertions
-exercise retained cursors and out-of-range input. The scalar validator also checks the 1,175 original and
+of a global or memory import and export. Another 124 cases vary the relative sizes of the three import
+spaces, the start and export indices, and data indices in modules with active and passive segments.
+Additional assertions exercise retained cursors and out-of-range input. The scalar validator also checks the 1,175 original and
 1,950 extended cases. For each opcode 0x45 through 0xc4 the generator compares all one-input and
 two-input scalar combinations with each scalar result type. The Rust validator accepts exactly one
 combination per opcode. The widest checker also replays all earlier validation cases. No independent

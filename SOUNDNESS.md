@@ -95,7 +95,8 @@ compiler, standard library contracts and the target's execution assumptions. See
     maxima, scalar global types and constant expressions. Initializers refer only to earlier immutable
     globals. Each iteration advances or rejects the expression. The segment reader checks its memory and
     typed offset and bounds the byte range within the section. [Section loops](storage_sections/specs/Lib.antt)
-    append definitions after imported entries and check the final count and byte cursor.
+    append definitions after imported entries and check the final count and byte cursor. Only new entries
+    are validated. The module checker supplies the checked imported prefix.
 19. [Mixed external declarations](core_externals/specs/Lib.antt) resolve each index space separately.
     The one-unit charge for a global or memory is proved for arbitrary input costs. Function costs use the
     earlier two-plus-arity rule. Export names are checked across kinds. [The core checker](core_validation/specs/Lib.antt)

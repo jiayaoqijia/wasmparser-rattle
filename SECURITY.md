@@ -26,7 +26,8 @@ alone cannot predict virtual address requirements. A process signal is an execut
 Never interpret it as rejection of a module.
 
 Use the full module checker on externally supplied bytes. Standalone body and stack functions expect
-trusted context tables. They do not revalidate arbitrary type vectors. Never treat a raw field read or
+trusted context tables. Standalone memory and global section readers check the appended entries
+and assume a valid imported prefix. They do not revalidate arbitrary type vectors. Never treat a raw field read or
 an End event as proof of valid declarations. Reject unsupported sections in any broader application.
 
 Report problems privately to the maintainer. Include a minimal synthetic example, expected result and revision.

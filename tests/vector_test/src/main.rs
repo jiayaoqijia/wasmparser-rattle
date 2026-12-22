@@ -129,6 +129,26 @@ fn scalar_boundaries() {
 }
 
 fn core_boundaries() {
+    // Prefixes supplied to standalone section readers must be trusted.
+    assert_eq!(storage_sections::memories(&[0], vec![0]), Some(vec![0]));
+    assert_eq!(
+        storage_sections::globals(&[0], vec![(0, false)]),
+        Some(vec![(0, false)])
+    );
+    // New globals require a scalar type. Default memory declarations produce i32.
+    assert_eq!(
+        storage_sections::globals(&[1, 0, 0, 65, 1, 11], vec![]),
+        None
+    );
+    assert_eq!(
+        storage_sections::memories(&[1, 0, 0], vec![]),
+        Some(vec![127])
+    );
+    for op in [80, 123, 69] {
+        let tys = [(vec![], vec![126])];
+        let body = [0, 0, 13, 0, op, 11];
+        assert_eq!(scalar_control::validate(&body, &tys, &[0], 0), op == 123);
+    }
     // The body and append helpers assume validated caller-supplied tables.
     let example = [0, 65, 0, 11];
     let fabricated = [(vec![], vec![0])];
@@ -630,13 +650,13 @@ fn main() {
     assert_eq!(
         counts,
         [
-            9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986, 10470, 3614, 8, 24,
+            9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986, 10594, 3614, 8, 24,
             2
         ]
     );
     assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
     assert_eq!(accepted_scalar, 633);
-    assert_eq!(accepted_core, 615);
+    assert_eq!(accepted_core, 657);
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",

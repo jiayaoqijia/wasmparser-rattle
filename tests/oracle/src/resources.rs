@@ -566,6 +566,72 @@ fn operator_profiles() {
     }
 }
 
+// Keep the three index spaces deliberately different. All imports precede
+// a single defined function. Exports can address either group.
+fn uneven_spaces() {
+    for (funcs, mem, gs) in [(0, 1, 2), (2, 2, 1), (3, 1, 5), (1, 4, 0)] {
+        let mut prefix = HEADER.to_vec();
+        section(&mut prefix, 1, &[2, 96, 1, 126, 1, 127, 96, 0, 0]);
+        let mut imports = unsigned(funcs + mem + gs);
+        for k in 0..funcs.max(mem).max(gs) {
+            if k < gs {
+                imports.extend([0, 0, 3, 126, 0]);
+            }
+            if k < funcs {
+                imports.extend([0, 0, 0, 0]);
+            }
+            if k < mem {
+                imports.extend([0, 0, 2, 0, 0]);
+            }
+        }
+        section(&mut prefix, 2, &imports);
+        section(&mut prefix, 3, &[1, 1]);
+        for (kind, len) in [(0, funcs + 1), (2, mem), (3, gs)] {
+            for k in 0..=len {
+                let mut m = prefix.clone();
+                section(&mut m, 7, &[1, 1, b'x', kind, k as u8]);
+                section(&mut m, 8, &[funcs as u8]);
+                section(&mut m, 10, &[1, 2, 0, 11]);
+                assert_eq!(decide(&m), k < len);
+            }
+        }
+        for k in 0..=funcs + 1 {
+            let mut m = prefix.clone();
+            section(&mut m, 8, &[k as u8]);
+            section(&mut m, 10, &[1, 2, 0, 11]);
+            assert_eq!(decide(&m), k == funcs);
+        }
+    }
+}
+
+// Use active and passive segments in both orders. The instruction checks
+// the segment index, independently of whether initialization later traps.
+fn second_segment() {
+    for order in [false, true] {
+        let mut data = vec![2];
+        let active = &[2, 1, 66, 0, 11, 1, 42][..];
+        let passive = &[1, 2, 42, 43][..];
+        data.extend(if order { active } else { passive });
+        data.extend(if order { passive } else { active });
+        for n in [None, Some(1), Some(2), Some(3)] {
+            for index in [0, 1, 2] {
+                for mem in [0, 1] {
+                    let mut v = lit(127 - mem).to_vec();
+                    v.extend([65, 0, 65, 0, 252, 8, index, mem]);
+                    assert_eq!(
+                        program(MEM, &[], &[], &v, n, &data),
+                        n == Some(2) && index < 2
+                    );
+                }
+                assert_eq!(
+                    program(MEM, &[], &[], &[252, 9, index], n, &data),
+                    n == Some(2) && index < 2
+                );
+            }
+        }
+    }
+}
+
 pub fn run() {
     operators();
     memories();
@@ -575,4 +641,6 @@ pub fn run() {
     bulk();
     mixed();
     scalar_review();
+    uneven_spaces();
+    second_segment();
 }
