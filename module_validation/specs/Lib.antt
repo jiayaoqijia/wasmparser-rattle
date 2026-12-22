@@ -9,10 +9,11 @@ use Rattle.wasm_binary.specs as wire
 use Rattle.module_reader.specs as parser
 use Rattle.declarations.specs as decl
 use Rattle.control.specs as control
+use Rattle.type_budget.specs as budget
 
--- Types, functions (including imports), next function awaiting a body.
+-- Signatures, functions, next body index and cumulative import/export type size.
 abbrev pub Context : Type 0
-Context = decl.Sigs × decl.Sigs × ℕ
+Context = decl.Sigs × decl.Sigs × ℕ × ℕ
 
 abbrev pub start : decl.Sigs → wire.Bytes → Bool
 start funcs xs =
@@ -29,14 +30,22 @@ section ctx id xs =
     (cond (eqb id 1)
         (elim (decl.types xs) [
           | None ↦ None
-          | Some tys ↦ Some (tys, ctx.1, ctx.2)
+          | Some tys ↦ Some (tys, ctx.1, ctx.2, ctx.3)
         ])
     (cond (eqb id 2 || eqb id 3)
         (elim (decl.funcs xs ctx.0 (eqb id 2) ctx.1) [
           | None ↦ None
-          | Some funcs ↦ Some (ctx.0, funcs, cond (eqb id 2) (length funcs) ctx.2)
+          | Some funcs ↦ cond (eqb id 2)
+            (elim (budget.fold funcs 1) [
+              | None ↦ None
+              | Some cost ↦ Some (ctx.0, funcs, length funcs, cost)
+            ]) (Some (ctx.0, funcs, ctx.2, ctx.3))
         ])
-    (cond (eqb id 7 && decl.exports xs (length ctx.1)) (Some ctx)
+    (cond (eqb id 7 && decl.exports xs (length ctx.1))
+        (elim (budget.exports xs ctx.1 ctx.3) [
+          | None ↦ None
+          | Some cost ↦ Some (ctx.0, ctx.1, ctx.2, cost)
+        ])
     (cond (eqb id 8 && start ctx.1 xs) (Some ctx) None))))
 
 abbrev pub consume : Context → ℕ → ℕ → wire.Bytes → Option Context
@@ -45,7 +54,7 @@ consume ctx kind id xs =
     cond (eqb kind 2 || eqb kind 4) (Some ctx)
     (cond (eqb kind 3) (section ctx id xs)
     (cond (eqb kind 5 && ltb ctx.2 (length ctx.1) && control.validate xs ctx.1 sig.0 sig.1)
-        (Some (ctx.0, ctx.1, ctx.2 + 1)) None))
+        (Some (ctx.0, ctx.1, ctx.2 + 1, ctx.3)) None))
 
 abbrev pub run : wire.Bytes → wire.Bytes → parser.State → Context → Bool
 run [] _ _ _ = false
@@ -59,4 +68,4 @@ run (_ ∷ fs) xs state ctx =
     ])
 
 abbrev pub validate : wire.Bytes → Bool
-validate xs = run xs xs ((0, 0, 0), (0, 0, None)) ([], [], 0)
+validate xs = run xs xs ((0, 0, 0), (0, 0, None)) ([], [], 0, 1)

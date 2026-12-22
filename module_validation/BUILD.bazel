@@ -11,5 +11,6 @@ rattle_library(
         "//section_reader",
         "//control",
         "//declarations",
+        "//type_budget",
     ],
 )

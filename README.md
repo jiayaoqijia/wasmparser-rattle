@@ -78,6 +78,10 @@ code sections. Imports and exports must refer to functions. Start must name a fu
 or results. The checker resolves each call against a table of imported and defined signatures.
 Padded LEB counts and indices are allowed. The profile limits types and functions to one million each,
 parameters and results to 1,000 each per signature, exports to 4,096, and each body to 7,654,321 bytes.
+The [effective type size](type_budget/specs/Lib.antt) starts at one and must remain below 1,000,000.
+Every function import and export adds two plus its parameter and result counts, including repeated
+references to the same function. With 1,000 parameters and no results, importing the same type 998
+times costs 999,997. A further import exceeds the cap.
 
 `control::validate(body, funcs, params, results)` checks a complete body with i32 parameters, local
 groups and results. Pass a slice of (parameter count, result count) pairs in function index order.
@@ -115,11 +119,12 @@ Agreement with upstream and the WebAssembly standard is tested on the listed fix
 | [Envelope](wasmparser/specs/Lib.antt) and [module parser](module_reader/specs/Lib.antt) | Exact event and state, bounds, failure atomicity, body accounting and count checks | 40 delivery schedules with 4,458 calls and 1,764 prefix traces with 4,658 calls |
 | [Fields](binary_reader/specs/Lib.antt), [names](names/specs/Lib.antt) and [declarations](section_reader/specs/Lib.antt) | Cursor transitions, name byte classes, section entry layouts and bounds | 6,370 typed reads and 656 memory types |
 | [Instructions](operators/specs/Lib.antt) and [control](control/specs/Lib.antt) | Exact reads, frame stack transitions and body acceptance | 733 reads from accepted bodies and 231 standalone cases |
-| [Original validator](validation/specs/Lib.antt) and [extended profile](module_validation/specs/Lib.antt) | Exact decisions for the specified grammars and [declaration checks](declarations/specs/Lib.antt) | 1,175 original checks and 1,922 extended module cases |
+| [Original validator](validation/specs/Lib.antt) and [extended profile](module_validation/specs/Lib.antt) | Exact decisions for the specified grammars and [declaration checks](declarations/specs/Lib.antt) | 1,175 original checks and 1,950 extended module cases |
 
-The pinned oracle generates 36,443 comparison records. These include repeats, accepted and rejected
+The pinned oracle generates 36,471 comparison records. These include repeats, accepted and rejected
 modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
-branch depths, mismatched results, duplicate exports and unreachable code. Additional assertions
+branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight records
+exercise the aggregate size limit on imported and exported signatures, including mixed cases. Additional assertions
 exercise retained cursors and out-of-range input. No benchmark or independent audit has been completed.
 
 ## Quickstart
@@ -143,10 +148,8 @@ The extended validator omits non-i32 values, memory operations and declarations,
 data and element segments, indirect calls, branch tables, typed select, indexed block types, exceptions,
 SIMD, components and configurable proposals. Some of these have field readers. The module reader
 can still reach End on an invalid module. Errors lack upstream locations and need-more-data hints.
-The profile applies different resource limits from Rust. In a separate boundary probe with the same
-1,000-parameter function type imported 999 times, this profile accepted the module and wasmparser
-rejected it for exceeding the aggregate type-size limit. That probe is outside the 36,443 records above.
-The profile also rejects more than 4,096 exports. Full conformance testing and independent review remain open.
+The profile caps exports at 4,096, below Rust's one million. API and feature compatibility, full
+conformance testing and independent review remain open.
 
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Skill](skills/wasmparser-rattle/SKILL.md) ·
 [GPL-3.0-only](LICENSE) · [Third-party material](THIRD_PARTY.md)

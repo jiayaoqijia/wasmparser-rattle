@@ -1,0 +1,15 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌≡◌, ◌≤◌, ◌<◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.type_budget.crate.given {𝓁} as ask
+use Rattle.type_budget.specs as spec
+abbrev pub imports : ask.imports-given
+imports = record {
+    loop-ty = λ s. (spec.fold s.ty-iterator s.cost ≡ spec.fold s.funcs.now 1) × (s.cost < 1000000);
+}
+abbrev pub run : ask.run-given
+run = record {
+    loop-fuel = λ s. spec.run s.fuel-iterator s.xs.now s.funcs.now s.i s.n s.cost ≡
+        spec.run s.xs.now s.xs.now s.funcs.now s.start s.count s.initial;
+}

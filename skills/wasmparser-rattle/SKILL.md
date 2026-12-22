@@ -20,6 +20,7 @@ Add dependencies for the required targets only.
 | `//binary_reader`, `//wide` | Borrow an input slice with BinaryReader or use read64 at a byte offset. Memory metadata decoding includes 64-bit limits. |
 | `//section_reader`, `//names` | Read numeric signatures and local groups, UTF-8 names, function imports and exports at explicit offsets. |
 | `//declarations` | Resolve i32 signatures and imported or defined function indices from complete sections. |
+| `//type_budget` | Account for the aggregate cost of every imported and exported function, starting at one. A total of 1,000,000 or more fails. |
 | `//control` | Validate a single structured i32 body against a table of parameter and result counts. |
 | `//module_validation` | Validate the extended function-only i32 profile. Check the supported section, operator and size limits first. |
 | `//operators` | Read selected opcodes from an instruction offset. Validate a body with its zero local count. |

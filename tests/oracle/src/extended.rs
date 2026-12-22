@@ -503,6 +503,7 @@ fn profile() {
 }
 
 pub fn run() {
+    aggregate_imports_exports();
     wide_and_memory();
     readers();
     profile();
@@ -588,6 +589,65 @@ fn wide_and_memory() {
                 Err(_) => "-".to_owned(),
             };
             println!("b 1 fe{} {out}", hex(&xs));
+        }
+    }
+}
+
+// Let the pinned validator decide the aggregate type size of repeated
+// signatures. Every type here is all i32 with no results. Different
+// export names can denote the same function and count separately.
+fn aggregate_imports_exports() {
+    for (imports, exports) in [
+        (998, 0),
+        (999, 0),
+        (0, 998),
+        (0, 999),
+        (997, 1),
+        (998, 1),
+        (1, 998),
+    ] {
+        // At 999 references and base 999, the first 998 cost 1001 each.
+        // The last adds 1000, 1001 or 1002. Include the module's initial 1.
+        for (base, last) in [(999, 998), (999, 999), (999, 1000), (1000, 1000)] {
+            let mut m = HEADER.to_vec();
+            let mut types = vec![2];
+            for params in [base, last] {
+                types.push(96);
+                types.extend(unsigned(params));
+                types.extend(vec![127; params]);
+                types.push(0);
+            }
+            section(&mut m, 1, &types);
+            if imports > 0 {
+                let mut xs = unsigned(imports);
+                for i in 0..imports {
+                    let final_type = exports == 0 && i + 1 == imports;
+                    xs.extend([0, 0, 0, final_type as u8]);
+                }
+                section(&mut m, 2, &xs);
+            }
+            if exports > 0 {
+                section(&mut m, 3, &[2, 0, 1]);
+                let mut xs = unsigned(exports);
+                for i in 0..exports {
+                    let name = format!("out{i}");
+                    xs.extend(unsigned(name.len()));
+                    xs.extend(name.as_bytes());
+                    xs.push(0);
+                    xs.extend(unsigned(imports + usize::from(i + 1 == exports)));
+                }
+                section(&mut m, 7, &xs);
+                section(&mut m, 10, &[2, 2, 0, 11, 2, 0, 11]);
+            }
+            let expected = 1 + (imports + exports - 1) * (2 + base) + 2 + last;
+            match Validator::new().validate_all(&m) {
+                Ok(_) => assert!(expected < 1000000),
+                Err(e) => {
+                    assert!(expected >= 1000000);
+                    assert!(e.message().contains("effective type size"));
+                }
+            }
+            validate(&m);
         }
     }
 }

@@ -1,0 +1,52 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.section_reader.specs as sections
+
+abbrev pub Sig : Type 0
+Sig = ℕ × ℕ
+abbrev pub Sigs : Type 0
+Sigs = List Sig
+
+-- wasmparser 0.264.0 starts a module at one. Every imported and
+-- exported function contributes two plus its parameter and result counts.
+abbrev pub charge : ℕ → Sig → Option ℕ
+charge cost ty =
+    let next = cost + 2 + ty.0 + ty.1 in
+    cond (ltb next 1000000) (Some next) None
+
+abbrev pub fold : Sigs → ℕ → Option ℕ
+fold [] cost = Some cost
+fold (ty ∷ rest) cost =
+    elim (charge cost ty) [
+      | None ↦ None
+      | Some n ↦ fold rest n
+    ]
+
+abbrev pub done : wire.Bytes → ℕ → ℕ → ℕ → Option ℕ
+done xs i n cost = cond (eqb i (length xs) && eqb n 0 && ltb cost 1000000) (Some cost) None
+
+abbrev pub run : wire.Bytes → wire.Bytes → Sigs → ℕ → ℕ → ℕ → Option ℕ
+run [] xs _ i n cost = done xs i n cost
+run (_ ∷ fs) xs funcs i n cost =
+    cond (eqb n 0) (done xs i n cost)
+    (elim (sections.export xs i) [
+      | None ↦ None
+      | Some r ↦ cond (eqb r.2 0 && ltb r.3 (length funcs))
+        (elim (charge cost (get_or funcs r.3 (0, 0))) [
+          | None ↦ None
+          | Some next ↦ run fs xs funcs r.4 (n - 1) next
+        ]) None
+    ])
+
+abbrev pub exports : wire.Bytes → Sigs → ℕ → Option ℕ
+exports xs funcs initial =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ run xs xs funcs n.1 n.0 initial
+    ]

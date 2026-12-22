@@ -1,0 +1,62 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Sig = (usize, usize);
+
+/// Each occurrence costs two units plus the parameter and result counts.
+/// Reaching the exact cap fails. Full-width adversarial inputs are supported.
+pub fn charge(cost: usize, ty: (usize, usize)) -> Option<usize>
+    ensures exact { result ≡ specs.charge cost ty }
+    ensures charged {
+        (v : _) → result ≡ Some v → (v ≡ cost + 2 + ty.0 + ty.1) × (v < 1000000)
+    }
+    ensures rejected { result ≡ None → 1000000 ≤ cost + 2 + ty.0 + ty.1 }
+{
+    if cost >= 1000000 || ty.0 >= 1000000 || ty.1 >= 1000000 { return None; }
+    let next = cost + 2 + ty.0 + ty.1;
+    if next >= 1000000 { return None; }
+    Some(next)
+}
+
+/// Charge every imported function, including repeated names or signatures.
+pub fn imports(funcs: &[(usize, usize)]) -> Option<usize>
+    ensures exact { result ≡ specs.fold funcs.now 1 }
+    ensures bound { (v : _) → result ≡ Some v → v < 1000000 }
+{
+    let mut cost = 1usize;
+    for &ty in funcs { cost = charge(cost, ty)?; }
+    Some(cost)
+}
+
+fn run(xs: &[u8], funcs: &[Sig], start: usize, count: u32, initial: usize) -> Option<usize>
+    ensures exact { result ≡ specs.run xs.now xs.now funcs.now start count initial }
+    ensures bound { (v : _) → result ≡ Some v → v < 1000000 }
+{
+    let mut i = start;
+    let mut n = count;
+    let mut cost = initial;
+    for &fuel in xs {
+        if n == 0 {
+            if i == xs.len() && cost < 1000000 { return Some(cost); }
+            return None;
+        }
+        let r = section_reader::export(xs, i)?;
+        if r.2 != 0 || r.3 as usize >= funcs.len() { return None; }
+        cost = charge(cost, funcs[r.3 as usize])?;
+        i = r.4;
+        n -= 1;
+    }
+    if i == xs.len() && n == 0 && cost < 1000000 { Some(cost) } else { None }
+}
+
+/// Add all exported function occurrences to the accumulated import cost.
+/// Name uniqueness and the export count cap are checked by declarations.
+pub fn exports(xs: &[u8], funcs: &[(usize, usize)], initial: usize) -> Option<usize>
+    ensures exact { result ≡ specs.exports xs.now funcs.now initial }
+    ensures bound { (v : _) → result ≡ Some v → v < 1000000 }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    run(xs, funcs, start, count, initial)
+}

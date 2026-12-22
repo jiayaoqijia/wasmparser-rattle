@@ -44,6 +44,12 @@ fn trace(fields: &[&str]) -> usize {
 }
 
 fn boundaries() {
+    assert_eq!(type_budget::charge(998999, (998, 0)), Some(999999));
+    assert_eq!(type_budget::charge(998999, (999, 0)), None);
+    assert_eq!(type_budget::charge(998999, (998, 1)), None);
+    assert_eq!(type_budget::charge(usize::MAX, (0, 0)), None);
+    assert_eq!(type_budget::charge(0, (usize::MAX, 0)), None);
+    assert_eq!(type_budget::charge(0, (0, usize::MAX)), None);
     let mut cursor = BinaryReader::new(&[2, 97, 98, 128, 0, 65, 127, 11]);
     assert_eq!(cursor.read_bytes(usize::MAX), None);
     assert_eq!(cursor.read_name(), Some(b"ab".as_slice()));
@@ -266,9 +272,9 @@ fn main() {
     }
     assert_eq!(
         counts,
-        [9216, 733, 1175, 40, 231, 6370, 1764, 1922, 14336, 656]
+        [9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656]
     );
-    assert_eq!((steps, short_calls, valid), (4458, 4658, 363));
+    assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",

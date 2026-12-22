@@ -53,6 +53,12 @@ compiler, standard library contracts and the target's execution assumptions. See
     It tracks signature tables, the first unprocessed function body and the unread suffix. Imported
     functions contribute entries without requiring bodies. Every defined function requires one body.
     The final decision checks that all functions have been accounted for and no bytes remain.
+11. [Type size](type_budget/specs/Lib.antt) starts with a cost of one, folds over imported signatures
+    and charges each exported function's signature in the same running total. The charge contract
+    gives both the exact successful sum and a lower bound of 1,000,000 for any rejected sum. The
+    export loop uses the resolved signature at each exported index. Internal function declarations
+    contribute only if exported. The model follows the function-only subset of the upstream type-size
+    rule, without any claim about other external kinds.
 
 ## What the proofs do not establish
 

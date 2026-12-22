@@ -14,6 +14,7 @@ rattle_binary(
         "//section_reader",
         "//declarations",
         "//module_validation",
+        "//type_budget",
         "//wide",
         "//binary_reader",
     ],
