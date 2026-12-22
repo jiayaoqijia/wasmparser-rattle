@@ -43,7 +43,93 @@ fn trace(fields: &[&str]) -> usize {
     fields.len() - 3
 }
 
+fn scalar_boundaries() {
+    assert_eq!(scalar_ops::read(&[], usize::MAX), None);
+    assert_eq!(scalar_ops::block_type(&[64], 0), Some((64, 1)));
+    assert_eq!(scalar_ops::block_type(&[192, 0], 0), Some((320, 2)));
+    assert_eq!(scalar_ops::block_type(&[255, 127], 0), None);
+    assert_eq!(
+        scalar_ops::block_type(&[255, 255, 255, 255, 15], 0),
+        Some((256 + u32::MAX as u64, 5))
+    );
+    assert_eq!(scalar_ops::block_type(&[], usize::MAX), None);
+    assert_eq!(
+        scalar_stack::block(vec![], true, 126, true),
+        Some(vec![126])
+    );
+    assert_eq!(scalar_stack::block(vec![127], false, 126, false), None);
+    assert_eq!(
+        scalar_stack::block(vec![127], false, 64, true),
+        Some(vec![127])
+    );
+    assert_eq!(scalar_ops::read(&[28, 0], 0), None);
+    assert_eq!(scalar_ops::read(&[28, 2, 127, 126], 0), None);
+    assert_eq!(scalar_ops::read(&[28, 1, 123], 0), None);
+    assert_eq!(scalar_ops::shape(64), None);
+    assert_eq!(scalar_ops::shape(197), None);
+    assert_eq!(scalar_stack::remove(vec![], true, 126), Some(vec![]));
+    assert_eq!(scalar_stack::remove(vec![], false, 126), None);
+    assert_eq!(scalar_stack::remove(vec![127], true, 126), None);
+    assert_eq!(
+        scalar_stack::effect(vec![126, 0, 127], true, &[], 27, 0),
+        Some(vec![126])
+    );
+    assert_eq!(
+        scalar_stack::effect(vec![0, 0, 127], true, &[], 28, 125),
+        Some(vec![125])
+    );
+    assert_eq!(
+        scalar_stack::effect(vec![126, 127, 127], true, &[], 27, 0),
+        None
+    );
+    assert_eq!(
+        scalar_stack::effect(vec![127, 127, 126], false, &[], 27, 0),
+        None
+    );
+    assert_eq!(scalar_stack::effect(vec![], true, &[], 32, u64::MAX), None);
+    assert_eq!(scalar_tables::types(&[1, 96, 0, 1, 123]), None);
+    assert_eq!(scalar_tables::locals(&[1, 0, 123, 11], &[]), None);
+    assert_eq!(
+        scalar_tables::locals(&[1, 0, 126, 11], &[127]),
+        Some((vec![127], 3))
+    );
+    assert_eq!(
+        scalar_tables::locals(&[1, 1, 125], &[126]),
+        Some((vec![126, 125], 3))
+    );
+    assert_eq!(scalar_tables::sizes(&[usize::MAX], &[]), None);
+    assert!(!scalar_control::validate(&[0, 11], &[], &[0], 0));
+    assert!(!scalar_control::validate(&[0, 11], &[], &[0], usize::MAX));
+    let ty = scalar_tables::types(&[1, 96, 2, 126, 127, 1, 126]).unwrap();
+    assert_eq!(ty, vec![(vec![126, 127], vec![126])]);
+    let id = scalar_tables::funcs(&[1, 0], ty.len(), false, vec![]).unwrap();
+    assert_eq!(id, vec![0]);
+    let valid = &[0, 32, 0, 66, 42, 32, 1, 27, 11];
+    let wrong = &[0, 32, 0, 65, 42, 32, 1, 27, 11];
+    assert!(scalar_control::validate(valid, &ty, &id, 0));
+    assert!(!scalar_control::validate(wrong, &ty, &id, 0));
+
+    // Target the original i32 control checker independently.
+    for (body, results, expected) in [
+        (&[0, 0, 2, 64, 26, 11, 11][..], 0, false),
+        (&[0, 3, 127, 65, 0, 13, 0, 65, 3, 11, 11], 1, true),
+        (&[0, 65, 1, 65, 2, 65, 0, 13, 0, 11], 2, true),
+        (&[0, 0, 16, 1, 11], 0, false),
+        (&[1, 0, 126, 11], 0, false),
+        (&[1, 0, 123, 11], 0, false),
+        (&[1, 207, 134, 3, 127, 11], 0, true),
+        (&[1, 208, 134, 3, 127, 11], 0, false),
+    ] {
+        assert_eq!(
+            control::validate(body, &[(1, results)], 1, results),
+            expected,
+            "{body:?}"
+        );
+    }
+}
+
 fn boundaries() {
+    scalar_boundaries();
     assert_eq!(type_budget::charge(998999, (998, 0)), Some(999999));
     assert_eq!(type_budget::charge(998999, (999, 0)), None);
     assert_eq!(type_budget::charge(998999, (998, 1)), None);
@@ -112,7 +198,8 @@ fn boundaries() {
 fn main() {
     let path = std::env::args_os().nth(1).expect("vector path");
     let file = std::fs::read_to_string(path).unwrap();
-    let mut counts = [0usize; 10];
+    let mut counts = [0usize; 12];
+    let mut accepted_scalar = 0;
     let mut short_calls = 0;
     let mut valid = 0;
     let mut steps = 0;
@@ -167,6 +254,7 @@ fn main() {
                 );
                 assert_eq!(validation::validate(&bytes(f[3])), ok, "{line}");
                 assert_eq!(module_validation::validate(&bytes(f[3])), ok, "{line}");
+                assert_eq!(scalar_validation::validate(&bytes(f[3])), ok, "{line}");
                 counts[2] += 1;
             }
             "p" => {
@@ -192,6 +280,8 @@ fn main() {
                 assert_eq!(r.read_bytes(pos), Some(&xs[..pos]));
                 assert_eq!(r.read_operator(), expected.map(|(op, imm, _)| (op, imm)));
                 assert_eq!(r.position(), expected.map_or(pos, |p| p.2));
+                let bits = expected.map(|(op, imm, end)| (op, imm as u64, end));
+                assert_eq!(scalar_ops::read(&xs, pos), bits, "{line}");
                 counts[4] += 1;
             }
             "q" => {
@@ -220,6 +310,7 @@ fn main() {
                 let ok = f[1] == "1";
                 assert_eq!(module_validation::validate(&xs), ok, "{line}");
                 valid += ok as usize;
+                assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
                 counts[7] += 1;
             }
             "w" => {
@@ -267,21 +358,49 @@ fn main() {
                 assert_eq!(r.position(), expected.map_or(1, |v| v.1));
                 counts[9] += 1;
             }
+            "s" => {
+                let ok = f[1] == "1";
+                assert_eq!(scalar_validation::validate(&xs), ok, "{line}");
+                accepted_scalar += ok as usize;
+                counts[10] += 1;
+            }
+            "y" => {
+                let pos = f[1].parse().unwrap();
+                let expected = if f[3] == "-" {
+                    None
+                } else {
+                    Some((
+                        f[3].parse().unwrap(),
+                        f[4].parse().unwrap(),
+                        f[5].parse().unwrap(),
+                    ))
+                };
+                assert_eq!(scalar_ops::read(&xs, pos), expected, "{line}");
+                let mut r = BinaryReader::new(&xs);
+                assert!(r.read_bytes(pos).is_some());
+                assert_eq!(
+                    r.read_scalar_operator(),
+                    expected.map(|(op, imm, _)| (op, imm))
+                );
+                assert_eq!(r.position(), expected.map_or(pos, |p| p.2));
+                counts[11] += 1;
+            }
             _ => panic!("bad record"),
         }
     }
     assert_eq!(
         counts,
-        [9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656]
+        [9216, 733, 1175, 40, 231, 6370, 1764, 1950, 14336, 656, 14827, 986]
     );
     assert_eq!((steps, short_calls, valid), (4458, 4658, 379));
+    assert_eq!(accepted_scalar, 633);
     boundaries();
     println!(
         "vector_test: {} passed, 0 failed",
         counts.iter().sum::<usize>()
     );
     println!(
-        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
+        "{counts:?} integers, operators, validations, traces, extra instructions, typed reads, prefix traces, module checks, wide integers, memory types, scalar modules, scalar operators. {accepted_scalar} accepted scalar modules. {steps} incremental calls, {short_calls} prefix calls and {valid} accepted extended modules."
     );
 }
 

@@ -6,6 +6,7 @@ rattle_binary(
         "@rattle//library/std",
         "//module_reader",
         "//module_validation",
+        "//scalar_validation",
         "//section_reader",
         "//binary_reader",
     ],

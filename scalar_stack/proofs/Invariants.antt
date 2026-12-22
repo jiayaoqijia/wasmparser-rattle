@@ -1,0 +1,11 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.scalar_stack.crate.given {𝓁} as ask
+use Rattle.scalar_stack.specs as spec
+abbrev pub consume : ask.consume-given
+consume = record {
+    loop-fuel = λ s. spec.match_types s.fuel-iterator s.rest s.dead s.sig.now s.n ≡
+        spec.consume s.args.xs s.dead s.sig.now;
+}

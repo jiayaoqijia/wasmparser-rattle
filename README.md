@@ -3,8 +3,9 @@
 <img src="docs/logo.svg" width="88" alt="Section reader">
 
 **Partial, private research port.** Parse a WebAssembly core module a chunk at a time, inspect its
-declarations and instructions, or check a function-only i32 module. Validation supports multiple functions,
-calls and structured control. Most proposals and the component model remain outside the profile.
+declarations and instructions, or check modules containing scalar functions. The widest validator handles
+i32, i64, f32 and f64, multiple functions and results, calls and structured control. It rejects modules
+with memory, globals, tables and other unsupported features. The component model remains outside the profile.
 Unaudited and unsuitable for production.
 
 The upstream reference is [wasmparser 0.264.0](https://crates.io/crates/wasmparser/0.264.0).
@@ -54,8 +55,8 @@ four bytes. The envelope reader waits for eight.
 
 ## Inspecting payloads
 
-[The example](example/src/main.rt) inspects a function exported as `answer` and reads its constant
-without executing any WebAssembly. Field indices are byte offsets in the slice supplied to each reader.
+[The example](example/src/main.rt) inspects a function exported as `answer` and checks a second function
+that selects an i64 using an i32 condition. Neither function executes. Field indices are byte offsets in the slice supplied to each reader.
 
 | API | Output |
 |---|---|
@@ -69,8 +70,45 @@ without executing any WebAssembly. Field indices are byte offsets in the slice s
 | `section_reader::export(xs, i)` | Name range, kind, index and next offset. Supports function, table, memory, global and tag exports. |
 | `declarations::{types, funcs, exports}` | Decode all-i32 types, resolve function indices in declaration order and check function exports. |
 | `control::read(xs, i)` | Extends `operators::read` with block, loop and if, with empty or i32 direct block types. |
+| `scalar_ops::read(xs, i)` | Opcode, u64 immediate and next index. Includes scalar constants, typed select and indexed control signatures. The cursor method is `read_scalar_operator()`. |
+| `scalar_ops::shape(op)` | Input type, operand count and output type for numeric opcodes 0x41 through 0xc4. Constants have no input and use zero for the input type. |
+| `scalar_tables::{types, funcs, locals}` | Parse parameter and result vectors, resolve indices and expand local groups in declaration order. |
 
-## Checking a module
+## Checking scalar functions
+
+Use `scalar_validation::validate(xs)` to check a complete function-only module. Its section and resource
+limits match the i32 module profile below. Within that grammar, signatures, locals and operands may
+mix i32 (127), i64 (126), f32 (125) and f64 (124). Function bodies support numeric constants, comparisons,
+arithmetic, conversions, reinterpretation and sign extension through opcode 0xc4.
+The control instructions include block, loop, if, else, end, br, br_if, return and unreachable. Both untyped and single-type
+select require an i32 condition. The selected operands must agree in type. Values are type-checked without evaluating
+any numeric operations.
+
+For a single body, call `scalar_control::validate(body, types, indices, k)`. Supply the complete body starting
+with the local group count. Build the type table with `scalar_tables::types` and append function type indices
+with `scalar_tables::funcs`, imports first. Here `k` is the function index, including the imported functions
+that precede it. The table stores each declared type once.
+
+For example, a function taking i64 and i32 and returning i64 can use the following body.
+
+| Bytes in hex | Meaning | Operand types after the instruction |
+|---|---|---|
+| `00` | Zero additional local groups | empty |
+| `20 00` | Read the first parameter | i64 |
+| `42 2a` | Push i64 constant 42 | i64, i64 |
+| `20 01` | Read the condition | i64, i64, i32 |
+| `1b` | Select | i64 |
+| `0b` | End | one i64 result |
+
+Changing `42` to `41` keeps the same operand count but pushes i32. The checker then rejects the select.
+
+The scalar instruction reader preserves integer and floating-point bits, including the exact NaN payload. A 32-bit constant
+occupies the low 32 bits. For block, loop and if, `scalar_ops::block_type` returns 64 for empty, a scalar
+type byte for one result, or 256 plus the nonnegative s33 type index. Indexed signatures allow multiple
+inputs and results. A loop branch consumes its parameter types. Other branches use the target's results.
+Conditional branches put those types back for fallthrough.
+
+## Checking an i32 module
 
 `module_validation::validate(xs)` accepts the core version 1 header and a sequence of supported sections.
 Custom sections can appear between standard sections. It handles type, import, function, export, start and
@@ -111,7 +149,7 @@ and return either nothing or one i32. Unsupported forms return false.
 ## Proofs and tests
 
 Every library uses total Rattle contracts. These establish behavior relative to executable AnTT definitions.
-Agreement with upstream and the WebAssembly standard is tested on the listed fixtures. See [SOUNDNESS.md](SOUNDNESS.md).
+The listed fixtures test agreement with the pinned Rust crate. See [SOUNDNESS.md](SOUNDNESS.md).
 
 | Area | Machine-checked behavior | Comparison with Rust |
 |---|---|---|
@@ -120,12 +158,17 @@ Agreement with upstream and the WebAssembly standard is tested on the listed fix
 | [Fields](binary_reader/specs/Lib.antt), [names](names/specs/Lib.antt) and [declarations](section_reader/specs/Lib.antt) | Cursor transitions, name byte classes, section entry layouts and bounds | 6,370 typed reads and 656 memory types |
 | [Instructions](operators/specs/Lib.antt) and [control](control/specs/Lib.antt) | Exact reads, frame stack transitions and body acceptance | 733 reads from accepted bodies and 231 standalone cases |
 | [Original validator](validation/specs/Lib.antt) and [extended profile](module_validation/specs/Lib.antt) | Exact decisions for the specified grammars and [declaration checks](declarations/specs/Lib.antt) | 1,175 original checks and 1,950 extended module cases |
+| [Scalar operators](scalar_ops/specs/Lib.antt) | Constant bits, block signatures, cursor progress and numeric stack effects | 986 additional reads including truncations, NaN payloads and padded s33 indices |
+| [Scalar declarations](scalar_tables/specs/Lib.antt), [operands](scalar_stack/specs/Lib.antt), [control](scalar_control/specs/Lib.antt) and [module checks](scalar_validation/specs/Lib.antt) | Exact typed stack transitions and module decisions | 14,827 additional modules including 633 accepted by Rust |
 
-The pinned oracle generates 36,471 comparison records. These include repeats, accepted and rejected
+The pinned oracle generates 52,284 comparison records. These include repeats, accepted and rejected
 modules, early EOF, malformed sections, UTF-8 boundaries, padded fields, 128 functions, 128 parameters,
 branch depths, mismatched results, duplicate exports and unreachable code. Twenty-eight records
 exercise the aggregate size limit on imported and exported signatures, including mixed cases. Additional assertions
-exercise retained cursors and out-of-range input. No benchmark or independent audit has been completed.
+exercise retained cursors and out-of-range input. The scalar validator also checks the 1,175 original and
+1,950 extended cases. For each opcode 0x45 through 0xc4 the generator compares all one-input and
+two-input scalar combinations with each scalar result type. The Rust validator accepts exactly one
+combination per opcode. No benchmark or independent audit has been completed.
 
 ## Quickstart
 
@@ -144,10 +187,11 @@ bazel-bin/tests/vector_test/vector_test build/vectors
 
 ## Missing coverage
 
-The extended validator omits non-i32 values, memory operations and declarations, globals, tables,
-data and element segments, indirect calls, branch tables, typed select, indexed block types, exceptions,
-SIMD, components and configurable proposals. Some of these have field readers. The module reader
-can still reach End on an invalid module. Errors lack upstream locations and need-more-data hints.
+The scalar validator omits memory operations and declarations, globals, tables, data and element segments,
+indirect calls, branch tables, tail calls, saturating conversions, references, exceptions, SIMD, components
+and configurable proposals. Some unsupported declarations have field readers. The i32 profiles have
+narrower operator sets and support no mixed types. The module reader can still reach End on an invalid module.
+Errors lack upstream locations and need-more-data hints.
 The profile caps exports at 4,096, below Rust's one million. API and feature compatibility, full
 conformance testing and independent review remain open.
 

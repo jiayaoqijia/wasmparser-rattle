@@ -1,0 +1,136 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+from native.List use get_elem?
+from Rattle.core.specs.Traits.Cmp use list_eq
+use Rattle.scalar_ops.specs as op
+use Rattle.scalar_stack.specs as stack
+use Rattle.scalar_tables.specs as table
+
+-- Each frame owns the values below the block height. Inner operations
+-- can inspect only their own stack, including when a parent is unreachable.
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+abbrev pub Active : Type 0
+Active = Bytes × Bool
+abbrev pub Frames : Type 0
+Frames = List (ℕ × ℕ × Active)
+abbrev pub State : Type 0
+State = Frames × Active
+
+abbrev pub signature : table.Sigs → ℕ → Option (Bytes × Bytes)
+signature tys tag =
+    cond (eqb tag 64) (Some ([], []))
+    (cond (op.scalar tag) (Some ([], [ tag ]))
+    (cond (leb 256 tag && ltb (tag - 256) (length tys))
+        (Some (get_or tys (tag - 256) ([], []))) None))
+
+abbrev pub enter : table.Sigs → State → ℕ → ℕ → Option State
+enter tys s byte ty =
+    let prev = cond (eqb byte 4) (stack.remove s.1.0 s.1.1 127) (Some s.1.0) in
+    elim (signature tys ty) [
+      | None ↦ None
+      | Some sig ↦ elim prev [
+          | None ↦ None
+          | Some values ↦ elim (stack.apply values s.1.1 sig.0 []) [
+              | None ↦ None
+              | Some parent ↦ Some (s.0 ++ [ (byte, ty, (parent, s.1.1)) ], (sig.0, false))
+            ]
+        ]
+    ]
+
+abbrev pub leave : table.Sigs → State → Bool → Option State
+leave tys s otherwise =
+    let n = length s.0 - 1 in
+    let rest = take n s.0 in
+    elim (get_elem? s.0 n) [
+      | None ↦ None
+      | Some f ↦ elim (signature tys f.1) [
+          | None ↦ None
+          | Some sig ↦
+            let parent = f.2.0 ++ sig.1 in
+            cond (not (stack.finish s.1.0 s.1.1 sig.1)) None
+            (cond otherwise
+              (cond (eqb f.0 4) (Some (rest ++ [ (5, f.1, f.2) ], (sig.0, false))) None)
+              (cond (eqb f.0 4 && not (list_eq eqb sig.0 sig.1)) None (Some (rest, (parent, f.2.1)))))
+        ]
+    ]
+
+abbrev pub jump : table.Sigs → State → Bytes → ℕ → Bool → Option State
+jump tys s results label conditional =
+    let n = length s.0 in
+    let target = get_or s.0 (n - label - 1) (0, 0, ([], false)) in
+    let dest : Option Bytes = cond (eqb n label) (Some results)
+        (elim (signature tys target.1) [
+          | None ↦ None
+          | Some sig ↦ Some (cond (eqb target.0 3) sig.0 sig.1)
+        ]) in
+    let args = cond conditional (stack.remove s.1.0 s.1.1 127) (Some s.1.0) in
+    cond (ltb n label) None
+    (elim args [
+      | None ↦ None
+      | Some xs ↦ elim dest [
+          | None ↦ None
+          | Some need ↦ elim (stack.apply xs s.1.1 need (cond conditional need [])) [
+              | None ↦ None
+              | Some next ↦ Some (s.0, cond conditional (next, s.1.1) ([], true))
+            ]
+        ]
+    ])
+
+abbrev pub lookup : table.Sigs → Bytes → ℕ → Option (Bytes × Bytes)
+lookup tys indices k =
+    let i = get_or indices k 0 in
+    cond (ltb k (length indices) && ltb i (length tys))
+        (Some (get_or tys i ([], []))) None
+
+abbrev pub call : table.Sigs → Bytes → Active → ℕ → Option Bytes
+call tys indices a k =
+    elim (lookup tys indices k) [
+      | None ↦ None
+      | Some ty ↦ stack.apply a.0 a.1 ty.0 ty.1
+    ]
+
+abbrev pub step : table.Sigs → Bytes → Bytes → Bytes → State → ℕ → ℕ → Option State
+step tys indices locals results s byte imm =
+    cond (eqb byte 0) (Some (s.0, ([], true)))
+    (cond (leb 2 byte && leb byte 4) (enter tys s byte imm)
+    (cond (eqb byte 5 || eqb byte 11) (leave tys s (eqb byte 5))
+    (cond (eqb byte 15) (jump tys s results (length s.0) false)
+    (cond (eqb byte 12 || eqb byte 13) (jump tys s results imm (eqb byte 13))
+    (elim (cond (eqb byte 16) (call tys indices s.1 imm) (stack.effect s.1.0 s.1.1 locals byte imm)) [
+      | None ↦ None
+      | Some xs ↦ Some (s.0, (xs, s.1.1))
+    ])))))
+
+abbrev pub run : Bytes → Bytes → table.Sigs → Bytes → Bytes → Bytes → ℕ → State → Bool
+run [] _ _ _ _ _ _ _ = false
+run (_ ∷ fs) xs tys indices locals results pos s =
+    elim (op.read xs pos) [
+      | None ↦ false
+      | Some p ↦
+        cond (eqb p.0 11 && eqb (length s.0) 0)
+            (eqb p.2 (length xs) && stack.finish s.1.0 s.1.1 results)
+        (elim (step tys indices locals results s p.0 p.1) [
+           | None ↦ false
+           | Some next ↦ run fs xs tys indices locals results p.2 next
+        ])
+    ]
+
+abbrev pub check : Bytes → table.Sigs → Bytes → Bytes → Bytes → ℕ → Bool
+check xs tys indices locals results pos =
+    run xs xs tys indices locals results pos ([], ([], false))
+
+abbrev pub validate : Bytes → table.Sigs → Bytes → ℕ → Bool
+validate xs tys indices k =
+    leb (length xs) 7654321 && elim (lookup tys indices k) [
+      | None ↦ false
+      | Some ty ↦ elim (table.locals xs ty.0) [
+          | None ↦ false
+          | Some r ↦ check xs tys indices r.0 ty.1 r.1
+        ]
+    ]

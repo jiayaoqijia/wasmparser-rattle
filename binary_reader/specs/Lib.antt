@@ -9,6 +9,7 @@ use Rattle.wasm_binary.specs as wire
 use Rattle.names.specs as names
 use Rattle.wide.specs as wide
 use Rattle.control.specs as ops
+use Rattle.scalar_ops.specs as scalar
 
 abbrev pub State : Type 0
 State = wire.Bytes × ℕ
@@ -68,6 +69,12 @@ numeric s long signed =
 
 abbrev pub instruction : State → Option (ℕ × ℕ) × State
 instruction s = elim (ops.read s.0 s.1) [
+  | None ↦ (None, s)
+  | Some r ↦ (Some (r.0, r.1), (s.0, r.2))
+]
+
+abbrev pub scalar_instruction : State → Option (ℕ × ℕ) × State
+scalar_instruction s = elim (scalar.read s.0 s.1) [
   | None ↦ (None, s)
   | Some r ↦ (Some (r.0, r.1), (s.0, r.2))
 ]

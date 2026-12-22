@@ -1,0 +1,33 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, [], length, ◌≡◌, ◌≤◌
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.scalar_tables.crate.given {𝓁} as ask
+use Rattle.scalar_tables.specs as spec
+abbrev pub types_run : ask.types_run-given
+types_run = record {
+    loop-fuel = λ s. spec.types_run s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.types_run s.xs.now s.xs.now s.start s.count [];
+}
+abbrev pub funcs_run : ask.funcs_run-given
+funcs_run = record {
+    loop-fuel = λ s. spec.funcs_run s.fuel-iterator s.xs.now s.type_count s.imported s.i s.n s.out ≡
+        spec.funcs_run s.xs.now s.xs.now s.type_count s.imported s.start s.count s.args.init;
+}
+abbrev pub values : ask.values-given
+values = record {
+    loop-b = λ s. spec.values s.b-iterator ≡ spec.values s.xs.now;
+}
+abbrev pub sizes : ask.sizes-given
+sizes = record {
+    loop-k = λ s. spec.sizes s.k-iterator s.tys.now s.out ≡ spec.sizes s.indices.now s.tys.now [];
+}
+abbrev pub groups : ask.groups-given
+groups = record {
+    loop-fuel = λ s. spec.groups s.fuel-iterator s.xs.now s.i s.n s.out ≡
+        spec.groups s.xs.now s.xs.now s.start s.count s.params.now;
+}
+abbrev pub fill : ask.fill-given
+fill = record {
+    loop-i = λ s. (s.i ≤ s.qty) × (s.i-end ≡ s.qty) × (s.xs.old ≡ spec.fill s.args.xs.old s.ty s.i);
+}

@@ -43,4 +43,14 @@ fn main() {
         rest = rest.split_at(end).1;
     }
     assert!(rest.is_empty());
+
+    // (i64, i32) -> i64. The condition chooses the input or the constant.
+    let pick: &[u8] = &[
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 7, 1, 96, 2, 126, 127, 1, 126,
+        3, 2, 1, 0,
+        10, 11, 1, 9, 0, 32, 0, 66, 42, 32, 1, 27, 11,
+    ];
+    assert!(scalar_validation::validate(pick));
+    println!("checked (i64, i32) -> i64 select");
 }

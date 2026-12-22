@@ -1,0 +1,117 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+use Rattle.wasm_binary.specs as wire
+use Rattle.wide.specs as wide
+use Rattle.operators.specs as legacy
+
+abbrev pub scalar : ℕ → Bool
+scalar t = leb 124 t && leb t 127
+
+-- Decode an IEEE-754 constant by its bytes, including every NaN payload.
+abbrev pub word : wire.Bytes → ℕ → ℕ
+word xs i = get_or xs i 0 + 256 * get_or xs (i + 1) 0 +
+    65536 * get_or xs (i + 2) 0 + 16777216 * get_or xs (i + 3) 0
+
+abbrev pub floating : wire.Bytes → ℕ → Bool → Option (ℕ × ℕ)
+floating xs i long =
+    let n = cond long 8 4 in
+    cond (leb (i + n) (length xs)) (Some (word xs i +
+        cond long (4294967296 * word xs (i + 4)) 0, i + n)) None
+
+abbrev pub typed_select : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+typed_select xs i =
+    elim (wire.number xs i false) [
+      | None ↦ None
+      | Some n ↦ let t = get_or xs n.1 0 in
+        cond (eqb n.0 1 && scalar t) (Some (28, t, n.1 + 1)) None
+    ]
+
+-- Direct scalar types and the empty type are canonical single bytes.
+-- The indexed alternative has a nonnegative s33, tagged above every byte.
+abbrev pub block_type : wire.Bytes → ℕ → Option (ℕ × ℕ)
+block_type xs i =
+    let t = get_or xs i 0 in
+    cond (leb (length xs) i) None
+    (cond (eqb t 64 || scalar t) (Some (t, i + 1))
+    (elim (wire.number xs i false) [
+      | None ↦ None
+      | Some n ↦ cond (ltb (get_or xs (n.1 - 1) 0) 64) (Some (256 + n.0, n.1)) None
+    ]))
+
+abbrev pub read : wire.Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+read xs i =
+    let op = get_or xs i 0 in
+    cond (leb (length xs) i) None
+    (cond (leb 2 op && leb op 4)
+        (elim (block_type xs (i + 1)) [
+          | None ↦ None
+          | Some t ↦ Some (op, t.0, t.1)
+        ])
+    (cond (eqb op 28) (typed_select xs (i + 1))
+    (cond (leb 66 op && leb op 68)
+        (elim (cond (eqb op 66) (wide.number xs (i + 1) true)
+                (floating xs (i + 1) (eqb op 68))) [
+            | None ↦ None
+            | Some n ↦ Some (op, n.0, n.1)
+        ]) (legacy.read xs i))))
+
+-- Numeric instructions have zero, one or two equal-typed operands
+-- and exactly one result. The opcode interval selects that signature.
+abbrev pub Shape : Type 0
+Shape = ℕ × ℕ × ℕ
+
+abbrev pub integer : ℕ → Shape
+integer op =
+    cond (leb op 105) (127, 1, 127)
+    (cond (leb op 120) (127, 2, 127)
+    (cond (leb op 123) (126, 1, 126) (126, 2, 126)))
+
+abbrev pub float_ops : ℕ → Shape
+float_ops op =
+    cond (leb op 145) (125, 1, 125)
+    (cond (leb op 152) (125, 2, 125)
+    (cond (leb op 159) (124, 1, 124) (124, 2, 124)))
+
+abbrev pub comparison : ℕ → Shape
+comparison op =
+    cond (eqb op 69) (127, 1, 127)
+    (cond (leb op 79) (127, 2, 127)
+    (cond (eqb op 80) (126, 1, 127)
+    (cond (leb op 90) (126, 2, 127)
+    (cond (leb op 96) (125, 2, 127) (124, 2, 127)))))
+
+abbrev pub conversion : ℕ → Shape
+conversion op =
+    cond (eqb op 167) (126, 1, 127)
+    (cond (leb op 169) (125, 1, 127)
+    (cond (leb op 171) (124, 1, 127)
+    (cond (leb op 173) (127, 1, 126)
+    (cond (leb op 175) (125, 1, 126)
+    (cond (leb op 177) (124, 1, 126)
+    (cond (leb op 179) (127, 1, 125)
+    (cond (leb op 181) (126, 1, 125)
+    (cond (eqb op 182) (124, 1, 125)
+    (cond (leb op 184) (127, 1, 124)
+    (cond (leb op 186) (126, 1, 124) (125, 1, 124)))))))))))
+
+abbrev pub bits : ℕ → Shape
+bits op =
+    cond (eqb op 188) (125, 1, 127)
+    (cond (eqb op 189) (124, 1, 126)
+    (cond (eqb op 190) (127, 1, 125)
+    (cond (eqb op 191) (126, 1, 124)
+    (cond (leb op 193) (127, 1, 127) (126, 1, 126)))))
+
+abbrev pub shape : ℕ → Option Shape
+shape op =
+    cond (ltb op 65 || ltb 196 op) None
+    (Some (cond (leb op 68) (0, 0, 192 - op)
+      (cond (leb op 102) (comparison op)
+      (cond (leb op 138) (integer op)
+      (cond (leb op 166) (float_ops op)
+      (cond (leb op 187) (conversion op) (bits op)))))))

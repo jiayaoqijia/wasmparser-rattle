@@ -1,0 +1,134 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Sig = (Vec<u8>, Vec<u8>);
+
+fn values(xs: &[u8]) -> bool
+    ensures { result ≡ specs.values xs.now }
+{
+    for &b in xs {
+        if !scalar_ops::scalar(b) { return false; }
+    }
+    true
+}
+
+fn types_run(xs: &[u8], start: usize, count: u32) -> Option<Vec<Sig>>
+    ensures { result ≡ specs.types_run xs.now xs.now start count [] }
+{
+    let mut i = start;
+    let mut n = count;
+    let mut out = Vec::new();
+    for &fuel in xs {
+        if n == 0 {
+            if i != xs.len() { return None; }
+            return Some(out);
+        }
+        let (a, b, c, d) = section_reader::signature(xs, i, false)?;
+        let params = xs.split_at(a).1.split_at(b - a).0;
+        let results = xs.split_at(c).1.split_at(d - c).0;
+        if !values(params) || !values(results) { return None; }
+        out.push((params.to_vec(), results.to_vec()));
+        i = d;
+        n -= 1;
+    }
+    if i == xs.len() && n == 0 { Some(out) } else { None }
+}
+
+/// Read scalar parameter and result types in the declared order.
+pub fn types(xs: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+    ensures { result ≡ specs.types xs.now }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if count > 1000000 { return None; }
+    types_run(xs, start, count)
+}
+
+fn index(xs: &[u8], i: usize, imported: bool) -> Option<(u32, usize)>
+    ensures { result ≡ specs.index xs.now i imported }
+{
+    if imported {
+        let r = section_reader::function_import(xs, i)?;
+        return Some((r.4, r.5));
+    }
+    wasm_binary::number(xs, i, false)
+}
+
+fn funcs_run(xs: &[u8], type_count: usize, imported: bool, start: usize, count: u32,
+             init: Vec<usize>) -> Option<Vec<usize>>
+    ensures { result ≡ specs.funcs_run xs.now xs.now type_count imported start count init }
+{
+    let mut i = start;
+    let mut n = count;
+    let mut out = init;
+    for &fuel in xs {
+        if n == 0 {
+            if i != xs.len() { return None; }
+            return Some(out);
+        }
+        let (k, next) = index(xs, i, imported)?;
+        if k as usize >= type_count { return None; }
+        out.push(k as usize);
+        i = next;
+        n -= 1;
+    }
+    if i == xs.len() && n == 0 { Some(out) } else { None }
+}
+
+/// Check and append function type indices. Keep one copy of each declared type.
+/// Append in index order, passing the imported indices as init for definitions.
+pub fn funcs(xs: &[u8], type_count: usize, imported: bool,
+             init: Vec<usize>) -> Option<Vec<usize>>
+    ensures { result ≡ specs.funcs xs.now type_count imported init }
+{
+    let (count, start) = wasm_binary::number(xs, 0, false)?;
+    if init.len() > 1000000 || count as usize > 1000000 - init.len() { return None; }
+    funcs_run(xs, type_count, imported, start, count, init)
+}
+
+/// Project the signature table for the shared aggregate import/export budget.
+pub fn sizes(indices: &[usize], tys: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<(usize, usize)>>
+    ensures { result ≡ specs.sizes indices.now tys.now [] }
+{
+    let mut out = Vec::new();
+    for &k in indices {
+        if k >= tys.len() { return None; }
+        out.push((tys[k].0.len(), tys[k].1.len()));
+    }
+    Some(out)
+}
+
+fn fill(xs: &mut Vec<u8>, ty: u8, qty: usize)
+    ensures { xs.new ≡ specs.fill xs.old ty qty }
+{
+    for i in 0..qty { xs.push(ty); }
+}
+
+fn groups(xs: &[u8], start: usize, count: u32, params: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ specs.groups xs.now xs.now start count params.now }
+{
+    let mut n = count;
+    let mut i = start;
+    let mut out = params.to_vec();
+    for &fuel in xs {
+        if n == 0 { return Some((out, i)); }
+        let (qty, ty, end) = section_reader::local_group(xs, i)?;
+        if !scalar_ops::scalar(ty) || out.len() > 50000 || qty as usize > 50000 - out.len() {
+            return None;
+        }
+        fill(&mut out, ty, qty as usize);
+        i = end;
+        n -= 1;
+    }
+    if n == 0 { Some((out, i)) } else { None }
+}
+
+/// Types in local-index order, including parameters, and first instruction offset.
+pub fn locals(xs: &[u8], params: &[u8]) -> Option<(Vec<u8>, usize)>
+    ensures { result ≡ specs.locals xs.now params.now }
+{
+    if params.len() > 50000 || !values(params) { return None; }
+    let (n, start) = wasm_binary::number(xs, 0, false)?;
+    groups(xs, start, n, params)
+}

@@ -1,0 +1,77 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Sig = (usize, usize);
+type Ty = (Vec<u8>, Vec<u8>);
+type Context = (Vec<Ty>, Vec<usize>, usize, usize);
+
+fn start(funcs: &[Sig], xs: &[u8]) -> bool
+    ensures { result ≡ specs.start funcs.now xs.now }
+{
+    let (n, end) = match wasm_binary::number(xs, 0, false) {
+        None => return false,
+        Some(p) => p,
+    };
+    let k = n as usize;
+    end == xs.len() && k < funcs.len() && funcs[k].0 == 0 && funcs[k].1 == 0
+}
+
+fn section(ctx: Context, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.section ctx id xs.now }
+{
+    if id == 0 { return Some(ctx); }
+    if id == 1 { return Some((scalar_tables::types(xs)?, ctx.1, ctx.2, ctx.3)); }
+    if id == 2 || id == 3 {
+        let funcs = scalar_tables::funcs(xs, ctx.0.len(), id == 2, ctx.1)?;
+        if id == 2 {
+            let sizes = scalar_tables::sizes(funcs.as_slice(), ctx.0.as_slice())?;
+            let cost = type_budget::imports(sizes.as_slice())?;
+            let next = funcs.len();
+            return Some((ctx.0, funcs, next, cost));
+        }
+        return Some((ctx.0, funcs, ctx.2, ctx.3));
+    }
+    if id == 7 && declarations::exports(xs, ctx.1.len()) {
+        let sizes = scalar_tables::sizes(ctx.1.as_slice(), ctx.0.as_slice())?;
+        let cost = type_budget::exports(xs, sizes.as_slice(), ctx.3)?;
+        return Some((ctx.0, ctx.1, ctx.2, cost));
+    }
+    if id == 8 {
+        let sizes = scalar_tables::sizes(ctx.1.as_slice(), ctx.0.as_slice())?;
+        if start(sizes.as_slice(), xs) { return Some(ctx); }
+    }
+    None
+}
+
+fn consume(ctx: Context, kind: u8, id: u8, xs: &[u8]) -> Option<Context>
+    ensures { result ≡ specs.consume ctx kind id xs.now }
+{
+    if kind == 2 || kind == 4 { return Some(ctx); }
+    if kind == 3 { return section(ctx, id, xs); }
+    if kind != 5 || ctx.2 >= ctx.1.len() { return None; }
+    if !scalar_control::validate(xs, ctx.0.as_slice(), ctx.1.as_slice(), ctx.2) { return None; }
+    Some((ctx.0, ctx.1, ctx.2 + 1, ctx.3))
+}
+
+/// Core v1, function-only scalar profile. Accept custom sections, types,
+/// function imports, declarations, exports, start and code sections.
+pub fn validate(xs: &[u8]) -> bool
+    ensures { result ≡ specs.validate xs.now }
+{
+    let mut parser = module_reader::Parser::new();
+    let mut ctx = (Vec::new(), Vec::new(), 0usize, 1usize);
+    let mut rest = xs;
+    for &fuel in xs {
+        let c = parser.parse(rest, true);
+        if c.0 == 6 { return ctx.2 == ctx.1.len() && rest.is_empty(); }
+        let body = rest.split_at(c.2).1.split_at(c.3 - c.2).0;
+        ctx = match consume(ctx, c.0, c.1, body) {
+            None => return false,
+            Some(next) => next,
+        };
+        rest = rest.split_at(c.3).1;
+    }
+    false
+}

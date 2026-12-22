@@ -1,0 +1,149 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+pub fn scalar(ty: u8) -> bool
+    ensures { result ≡ specs.scalar ty }
+{ ty >= 124 && ty <= 127 }
+
+fn word(xs: &[u8], i: usize) -> u32
+    requires { i + 4 ≤ length xs.now }
+    ensures { result ≡ specs.word xs.now i }
+{
+    xs[i] as u32 + 256 * xs[i + 1] as u32 +
+        65536 * xs[i + 2] as u32 + 16777216 * xs[i + 3] as u32
+}
+
+fn floating(xs: &[u8], i: usize, long: bool) -> Option<(u64, usize)>
+    ensures exact { result ≡ specs.floating xs.now i long }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.1) × (p.1 ≤ length xs.now) }
+{
+    let n = if long { 8usize } else { 4usize };
+    if i > xs.len() || xs.len() - i < n { return None; }
+    let high = if long { 4294967296 * word(xs, i + 4) as u64 } else { 0 };
+    Some((word(xs, i) as u64 + high, i + n))
+}
+
+fn typed_select(xs: &[u8], i: usize) -> Option<(u8, u64, usize)>
+    ensures exact { result ≡ specs.typed_select xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.2) × (p.2 ≤ length xs.now) }
+{
+    let (count, end) = wasm_binary::number(xs, i, false)?;
+    if count != 1 || end >= xs.len() || !scalar(xs[end]) { return None; }
+    Some((28, xs[end] as u64, end + 1))
+}
+
+/// Direct type bytes retain their value. Type indices have tag 256.
+/// A nonnegative s33 uses unsigned 32-bit groups with a clear final sign bit.
+pub fn block_type(xs: &[u8], i: usize) -> Option<(u64, usize)>
+    ensures exact { result ≡ specs.block_type xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.1) × (p.1 ≤ length xs.now) }
+    ensures domain {
+        (p : _) → result ≡ Some p →
+            (p.0 ≡ 64) ⊎ (specs.scalar p.0 ≡ true) ⊎ ((256 ≤ p.0) × (p.0 < 256 + 2 ^ 32))
+    }
+{
+    if i >= xs.len() { return None; }
+    let b = xs[i];
+    if b == 64 || scalar(b) { return Some((b as u64, i + 1)); }
+    let (k, end) = wasm_binary::number(xs, i, false)?;
+    if xs[end - 1] >= 64 { return None; }
+    Some((256 + k as u64, end))
+}
+
+/// Return the opcode, raw immediate bits (or zero), and next byte offset.
+/// Float constants preserve every bit including NaN payloads.
+/// For block, loop and if the immediate uses the block_type convention.
+pub fn read(xs: &[u8], i: usize) -> Option<(u8, u64, usize)>
+    ensures exact { result ≡ specs.read xs.now i }
+    ensures bounds { (p : _) → result ≡ Some p → (i < p.2) × (p.2 ≤ length xs.now) }
+{
+    if i >= xs.len() { return None; }
+    let op = xs[i];
+    if op >= 2 && op <= 4 {
+        let (t, end) = block_type(xs, i + 1)?;
+        return Some((op, t, end));
+    }
+    if op == 28 { return typed_select(xs, i + 1); }
+    if op >= 66 && op <= 68 {
+        let (bits, end) = if op == 66 { wide::number(xs, i + 1, true)? }
+            else { floating(xs, i + 1, op == 68)? };
+        return Some((op, bits, end));
+    }
+    let (byte, value, end) = operators::read(xs, i)?;
+    Some((byte, value as u64, end))
+}
+
+type Shape = (u8, u8, u8);
+
+fn integer(op: u8) -> Shape
+    ensures { result ≡ specs.integer op }
+{
+    if op <= 105 { return (127, 1, 127); }
+    if op <= 120 { return (127, 2, 127); }
+    if op <= 123 { return (126, 1, 126); }
+    (126, 2, 126)
+}
+
+fn float_ops(op: u8) -> Shape
+    ensures { result ≡ specs.float_ops op }
+{
+    if op <= 145 { return (125, 1, 125); }
+    if op <= 152 { return (125, 2, 125); }
+    if op <= 159 { return (124, 1, 124); }
+    (124, 2, 124)
+}
+
+fn comparison(op: u8) -> Shape
+    ensures { result ≡ specs.comparison op }
+{
+    if op == 69 { return (127, 1, 127); }
+    if op <= 79 { return (127, 2, 127); }
+    if op == 80 { return (126, 1, 127); }
+    if op <= 90 { return (126, 2, 127); }
+    if op <= 96 { return (125, 2, 127); }
+    (124, 2, 127)
+}
+
+fn conversion(op: u8) -> Shape
+    ensures { result ≡ specs.conversion op }
+{
+    if op == 167 { return (126, 1, 127); }
+    if op <= 169 { return (125, 1, 127); }
+    if op <= 171 { return (124, 1, 127); }
+    if op <= 173 { return (127, 1, 126); }
+    if op <= 175 { return (125, 1, 126); }
+    if op <= 177 { return (124, 1, 126); }
+    if op <= 179 { return (127, 1, 125); }
+    if op <= 181 { return (126, 1, 125); }
+    if op == 182 { return (124, 1, 125); }
+    if op <= 184 { return (127, 1, 124); }
+    if op <= 186 { return (126, 1, 124); }
+    (125, 1, 124)
+}
+
+fn bits(op: u8) -> Shape
+    ensures { result ≡ specs.bits op }
+{
+    if op == 188 { return (125, 1, 127); }
+    if op == 189 { return (124, 1, 126); }
+    if op == 190 { return (127, 1, 125); }
+    if op == 191 { return (126, 1, 124); }
+    if op <= 193 { return (127, 1, 127); }
+    (126, 1, 126)
+}
+
+/// Input type, operand count and result type for opcodes 0x41 through 0xc4.
+pub fn shape(op: u8) -> Option<(u8, u8, u8)>
+    ensures exact { result ≡ specs.shape op }
+    ensures domain { result ≡ None → (op < 65) ⊎ (196 < op) }
+{
+    if op < 65 || op > 196 { return None; }
+    if op <= 68 { return Some((0, 0, 192 - op)); }
+    if op <= 102 { return Some(comparison(op)); }
+    if op <= 138 { return Some(integer(op)); }
+    if op <= 166 { return Some(float_ops(op)); }
+    if op <= 187 { return Some(conversion(op)); }
+    Some(bits(op))
+}

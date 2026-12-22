@@ -1,0 +1,112 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+from native.List use get_elem?
+use Rattle.scalar_ops.specs as op
+
+-- Live values are type bytes. Zero is the polymorphic bottom type.
+-- Only an unreachable frame supplies a value at its empty base.
+abbrev pub Values : Type 0
+Values = List ℕ
+
+abbrev pub pop : Values → Bool → ℕ → Option (Values × ℕ)
+pop xs dead want =
+    let i = length xs - 1 in
+    elim (get_elem? xs i) [
+      | None ↦ cond dead (Some ([], 0)) None
+      | Some got ↦ cond (eqb want 0 || eqb got 0 || eqb want got)
+            (Some (take i xs, got)) None
+    ]
+
+abbrev pub remove : Values → Bool → ℕ → Option Values
+remove xs dead want =
+    elim (pop xs dead want) [ | None ↦ None | Some r ↦ Some r.0 ]
+
+abbrev pub match_types : Values → Values → Bool → Values → ℕ → Option Values
+match_types [] xs _ _ n = cond (eqb n 0) (Some xs) None
+match_types (_ ∷ fs) xs dead sig n =
+    cond (eqb n 0 || ltb (length sig) n) None
+    (elim (remove xs dead (get_or sig (n - 1) 0)) [
+      | None ↦ None
+      | Some rest ↦ match_types fs rest dead sig (n - 1)
+    ])
+
+abbrev pub consume : Values → Bool → Values → Option Values
+consume xs dead sig = match_types sig xs dead sig (length sig)
+
+abbrev pub apply : Values → Bool → Values → Values → Option Values
+apply xs dead params results =
+    elim (consume xs dead params) [
+      | None ↦ None
+      | Some rest ↦ Some (rest ++ results)
+    ]
+
+abbrev pub finish : Values → Bool → Values → Bool
+finish xs dead results =
+    elim (consume xs dead results) [
+      | None ↦ false
+      | Some rest ↦ eqb (length rest) 0
+    ]
+
+abbrev pub block : Values → Bool → ℕ → Bool → Option Values
+block xs dead ty restore =
+    cond (eqb ty 64) (Some xs)
+    (elim (remove xs dead ty) [
+      | None ↦ None
+      | Some rest ↦ Some (cond restore (rest ++ [ ty ]) rest)
+    ])
+
+-- A typed select returns the stated type. An untyped select joins two
+-- compatible operands, preserving a known type when the other is bottom.
+abbrev pub select : Values → Bool → ℕ → Option Values
+select xs dead ty =
+    elim (remove xs dead 127) [
+      | None ↦ None
+      | Some args ↦ elim (pop args dead ty) [
+          | None ↦ None
+          | Some a ↦
+            let first = cond (eqb ty 0) a.1 ty in
+            elim (pop a.0 dead first) [
+              | None ↦ None
+              | Some b ↦ Some (b.0 ++ [ cond (eqb first 0) b.1 first ])
+            ]
+        ]
+    ]
+
+abbrev pub numeric : Values → Bool → ℕ → Option Values
+numeric xs dead byte =
+    elim (op.shape byte) [
+      | None ↦ None
+      | Some s ↦
+        let unary = cond (eqb s.1 0) (Some xs) (remove xs dead s.0) in
+        elim unary [
+          | None ↦ None
+          | Some x ↦ elim (cond (eqb s.1 2) (remove x dead s.0) (Some x)) [
+              | None ↦ None
+              | Some y ↦ Some (y ++ [ s.2 ])
+            ]
+        ]
+    ]
+
+abbrev pub local : Values → Bool → Values → ℕ → ℕ → Option Values
+local xs dead locals byte imm =
+    let ty = get_or locals imm 0 in
+    cond (leb (length locals) imm) None
+    (cond (eqb byte 32) (Some (xs ++ [ ty ]))
+    (elim (remove xs dead ty) [
+      | None ↦ None
+      | Some rest ↦ Some (cond (eqb byte 34) (rest ++ [ ty ]) rest)
+    ]))
+
+abbrev pub effect : Values → Bool → Values → ℕ → ℕ → Option Values
+effect xs dead locals byte imm =
+    cond (eqb byte 1) (Some xs)
+    (cond (eqb byte 26) (remove xs dead 0)
+    (cond (eqb byte 27) (select xs dead 0)
+    (cond (eqb byte 28) (cond (op.scalar imm) (select xs dead imm) None)
+    (cond (leb 32 byte && leb byte 34) (local xs dead locals byte imm)
+        (numeric xs dead byte)))))

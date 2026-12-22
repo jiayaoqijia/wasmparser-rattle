@@ -59,6 +59,26 @@ compiler, standard library contracts and the target's execution assumptions. See
     export loop uses the resolved signature at each exported index. Internal function declarations
     contribute only if exported. The model follows the function-only subset of the upstream type-size
     rule, without any claim about other external kinds.
+12. [Scalar instructions](scalar_ops/specs/Lib.antt) use direct scalar and empty block types or
+    nonnegative s33 indices. The latter use unsigned u32 decoding with the final sign bit clear.
+    The decoder proves progress, an upper bound and disjoint type tags. Float constants use little-endian
+    words. Their bits survive unchanged, including all NaN encodings. No floating-point math executes.
+13. [Scalar signatures](scalar_tables/specs/Lib.antt) retain the order of parameter and result types.
+    Each function stores an index into that table. The projection to counts feeds the same type-size
+    calculation as the i32 profile. Local expansion includes the parameters in its 50,000 limit.
+    Even a group declaring zero locals must have a supported type.
+14. [Scalar stack operations](scalar_stack/specs/Lib.antt) consume signatures in reverse and push results
+    in declaration order. A pop checks compatibility with the expected type. Zero represents a
+    polymorphic operand. Only an unreachable frame can supply one on underflow. An untyped select
+    preserves a known type paired with a polymorphic operand. Typed select pushes the declared type.
+15. [Scalar control](scalar_control/specs/Lib.antt) suspends the parent's values while the block is active.
+    A child starts reachable with its declared parameters. Both arms of an if begin with those types.
+    An omitted else requires identical parameter and result types. Conditional branches restore the
+    destination types on the fallthrough path. Loop destinations use parameters, other labels use results.
+    The [scalar module validator](scalar_validation/specs/Lib.antt) checks each body against its signature
+    and requires every declared body and the entire module to be consumed. The standalone control and
+    stack routines assume the caller supplies the relevant tables and well-formed type bytes. Their
+    functional contracts still describe results on arbitrary inputs.
 
 ## What the proofs do not establish
 
@@ -75,5 +95,12 @@ The original validation cases compare body and module decisions to the upstream 
 and prefix traces. Traces compare event classes and ranges through End, error or a request for more data.
 The error text and number of bytes requested are outside the event model. A failed cursor read is atomic
 by design even where an upstream reader would have already advanced.
+
+The [scalar generator](tests/oracle/src/scalar.rs) asks the Rust validator to check whole modules.
+For opcodes 0x45 through 0xc4, it varies one or two operands and one result over all four scalar types.
+Other cases vary call signatures, the condition and operand types of selects, loop labels, indexed
+blocks, unreachable code and local counts. The operator comparison covers the supported instruction
+encodings. In particular, multi-type select immediates can be parsed by Rust before validation rejects
+them. The scalar reader rejects those forms immediately. It checks no control context on its own.
 
 No general equivalence under arbitrary rechunking, runtime bound, allocation guarantee or independent audit is claimed.

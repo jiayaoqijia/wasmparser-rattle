@@ -1,0 +1,102 @@
+-- Copyright 2026 The wasmparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from native.List use get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌
+
+from Prim.Native.Nat use suc, zero
+from std.Path use ap
+use native.Nat
+use Rattle.scalar_ops.specs as op
+use Rattle.wasm_binary.specs as wire
+use Rattle.section_reader.specs as sections
+
+abbrev pub Sigs : Type 0
+Sigs = List (wire.Bytes × wire.Bytes)
+
+abbrev pub values : wire.Bytes → Bool
+values [] = true
+values (t ∷ ts) = op.scalar t && values ts
+
+abbrev pub done : wire.Bytes → ℕ → ℕ → Sigs → Option Sigs
+done xs i n out = cond (eqb i (length xs) && eqb n 0) (Some out) None
+
+abbrev pub types_run : wire.Bytes → wire.Bytes → ℕ → ℕ → Sigs → Option Sigs
+types_run [] xs i n out = done xs i n out
+types_run (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (done xs i n out)
+    (elim (sections.signature xs i false) [
+      | None ↦ None
+      | Some r ↦ let p = take (r.1 - r.0) (drop r.0 xs) in
+        let q = take (r.3 - r.2) (drop r.2 xs) in
+        cond (values p && values q) (types_run fs xs r.3 (n - 1) (out ++ [ (p, q) ])) None
+    ])
+
+abbrev pub types : wire.Bytes → Option Sigs
+types xs =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb n.0 1000000) (types_run xs xs n.1 n.0 []) None
+    ]
+
+abbrev pub index : wire.Bytes → ℕ → Bool → Option (ℕ × ℕ)
+index xs i imported =
+    cond imported
+    (elim (sections.function_import xs i) [
+      | None ↦ None
+      | Some r ↦ Some (r.4, r.5)
+    ]) (wire.number xs i false)
+
+abbrev pub finished : wire.Bytes → ℕ → ℕ → wire.Bytes → Option wire.Bytes
+finished xs i n out = cond (eqb i (length xs) && eqb n 0) (Some out) None
+
+abbrev pub funcs_run : wire.Bytes → wire.Bytes → ℕ → Bool → ℕ → ℕ → wire.Bytes → Option wire.Bytes
+funcs_run [] xs _ _ i n out = finished xs i n out
+funcs_run (_ ∷ fs) xs tys imported i n out =
+    cond (eqb n 0) (finished xs i n out)
+    (elim (index xs i imported) [
+      | None ↦ None
+      | Some r ↦ cond (ltb r.0 tys)
+        (funcs_run fs xs tys imported r.1 (n - 1) (out ++ [ r.0 ])) None
+    ])
+
+abbrev pub funcs : wire.Bytes → ℕ → Bool → wire.Bytes → Option wire.Bytes
+funcs xs tys imported init =
+    elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ cond (leb (length init + n.0) 1000000)
+        (funcs_run xs xs tys imported n.1 n.0 init) None
+    ]
+
+abbrev pub sizes : wire.Bytes → Sigs → List (ℕ × ℕ) → Option (List (ℕ × ℕ))
+sizes [] _ out = Some out
+sizes (k ∷ rest) tys out =
+    let ty = get_or tys k ([], []) in
+    cond (ltb k (length tys))
+        (sizes rest tys (out ++ [ (length ty.0, length ty.1) ])) None
+
+abbrev pub fill : wire.Bytes → ℕ → ℕ → wire.Bytes
+fill xs ty zero = xs
+fill xs ty (suc n) = fill xs ty n ++ [ ty ]
+
+pub advance : (xs : wire.Bytes) → (ty n : ℕ) → fill xs ty (n + 1) ≡ fill xs ty n ++ [ ty ]
+advance xs ty n = ap (fill xs ty) (let h : n + 1 ≡ suc n = omega in h)
+
+abbrev pub groups : wire.Bytes → wire.Bytes → ℕ → ℕ → wire.Bytes → Option (wire.Bytes × ℕ)
+groups [] _ i n out = cond (eqb n 0) (Some (out, i)) None
+groups (_ ∷ fs) xs i n out =
+    cond (eqb n 0) (Some (out, i))
+    (elim (sections.local_group xs i) [
+      | None ↦ None
+      | Some g ↦ cond (op.scalar g.1 && leb (length out + g.0) 50000)
+            (groups fs xs g.2 (n - 1) (fill out g.1 g.0)) None
+    ])
+
+abbrev pub locals : wire.Bytes → wire.Bytes → Option (wire.Bytes × ℕ)
+locals xs params =
+    cond (leb (length params) 50000 && values params)
+    (elim (wire.number xs 0 false) [
+      | None ↦ None
+      | Some n ↦ groups xs xs n.1 n.0 params
+    ]) None

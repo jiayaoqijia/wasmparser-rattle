@@ -116,6 +116,15 @@ impl<'a> BinaryReader<'a> {
         Some((op, imm))
     }
 
+    pub fn read_scalar_operator(&mut self) -> Option<(u8, u64)>
+        ensures exact { (result, self.new) ≡ specs.scalar_instruction self.old }
+        ensures atomic { result ≡ None → self.new ≡ self.old }
+    {
+        let (op, imm, end) = scalar_ops::read(self.buf, self.pos)?;
+        self.pos = end;
+        Some((op, imm))
+    }
+
     pub fn read_memory(&mut self) -> Option<Memory>
         ensures exact { (result, self.new) ≡ specs.limits self.old }
         ensures atomic { result ≡ None → self.new ≡ self.old }

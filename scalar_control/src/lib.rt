@@ -1,0 +1,148 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+type Sig = (Vec<u8>, Vec<u8>);
+type Active = (Vec<u8>, bool);
+type Frame = (u8, u64, Active);
+type State = (Vec<Frame>, Active);
+
+// Store the encoded type with each frame and resolve the signature on
+// demand. The frame itself keeps just its suspended parent and a type tag.
+fn signature(tys: &[Sig], tag: u64) -> Option<Sig>
+    ensures { result ≡ specs.signature tys.now tag }
+{
+    if tag == 64 { return Some((Vec::new(), Vec::new())); }
+    if tag >= 124 && tag <= 127 {
+        let mut out = Vec::new();
+        out.push(tag as u8);
+        return Some((Vec::new(), out));
+    }
+    if tag < 256 { return None; }
+    let idx = (tag - 256) as usize;
+    if idx >= tys.len() { return None; }
+    Some((tys[idx].0.as_slice().to_vec(), tys[idx].1.as_slice().to_vec()))
+}
+
+fn enter(tys: &[Sig], s: State, byte: u8, ty: u64) -> Option<State>
+    ensures { result ≡ specs.enter tys.now s byte ty }
+{
+    let sig = signature(tys, ty)?;
+    let (mut frames, (values, dead)) = s;
+    let args = if byte == 4 { scalar_stack::remove(values, dead, 127)? } else { values };
+    let parent = scalar_stack::apply(args, dead, sig.0.as_slice(), &[])?;
+    frames.push((byte, ty, (parent, dead)));
+    Some((frames, (sig.0, false)))
+}
+
+fn leave(tys: &[Sig], s: State, otherwise: bool) -> Option<State>
+    ensures { result ≡ specs.leave tys.now s otherwise }
+{
+    let (mut frames, (values, dead)) = s;
+    let (op, ty, parent) = frames.pop()?;
+    let sig = signature(tys, ty)?;
+    if !scalar_stack::finish(values, dead, sig.1.as_slice()) { return None; }
+    if otherwise {
+        if op != 4 { return None; }
+        frames.push((5, ty, parent));
+        return Some((frames, (sig.0, false)));
+    }
+    // An omitted else has the block parameters as inputs and an empty body.
+    if op == 4 && sig.0.as_slice() != sig.1.as_slice() { return None; }
+    let (mut out, outer) = parent;
+    out.extend_from_slice(sig.1.as_slice());
+    Some((frames, (out, outer)))
+}
+
+fn jump(tys: &[Sig], s: State, results: &[u8], label: usize, conditional: bool) -> Option<State>
+    ensures { result ≡ specs.jump tys.now s results.now label conditional }
+{
+    let (frames, (values, dead)) = s;
+    let n = frames.len();
+    if label > n { return None; }
+    let args = if conditional { scalar_stack::remove(values, dead, 127)? } else { values };
+    let next = if label == n {
+        let keep = if conditional { results } else { &[] };
+        scalar_stack::apply(args, dead, results, keep)?
+    } else {
+        let target = &frames.as_slice()[n - label - 1];
+        let sig = signature(tys, target.1)?;
+        let need = if target.0 == 3 { sig.0.as_slice() } else { sig.1.as_slice() };
+        let keep = if conditional { need } else { &[] };
+        scalar_stack::apply(args, dead, need, keep)?
+    };
+    if conditional { return Some((frames, (next, dead))); }
+    Some((frames, (Vec::new(), true)))
+}
+
+fn lookup<'a>(tys: &'a [Sig], indices: &[usize], k: usize) -> Option<&'a Sig>
+    ensures { (elim result [ None ↦ None | Some r ↦ Some r.now ]) ≡ specs.lookup tys.now indices.now k }
+{
+    if k >= indices.len() || indices[k] >= tys.len() { return None; }
+    Some(&tys[indices[k]])
+}
+
+fn call(tys: &[Sig], indices: &[usize], a: Active, k: usize) -> Option<Vec<u8>>
+    ensures { result ≡ specs.call tys.now indices.now a k }
+{
+    let ty = lookup(tys, indices, k)?;
+    scalar_stack::apply(a.0, a.1, ty.0.as_slice(), ty.1.as_slice())
+}
+
+fn step(tys: &[Sig], indices: &[usize], locals: &[u8], results: &[u8],
+        s: State, byte: u8, imm: u64) -> Option<State>
+    ensures { result ≡ specs.step tys.now indices.now locals.now results.now s byte imm }
+{
+    if byte == 0 { return Some((s.0, (Vec::new(), true))); }
+    if byte >= 2 && byte <= 4 { return enter(tys, s, byte, imm); }
+    if byte == 5 || byte == 11 { return leave(tys, s, byte == 5); }
+    if byte == 15 {
+        let label = s.0.len();
+        return jump(tys, s, results, label, false);
+    }
+    if byte == 12 || byte == 13 { return jump(tys, s, results, imm as usize, byte == 13); }
+    let dead = s.1.1;
+    let values = if byte == 16 { call(tys, indices, s.1, imm as usize)? }
+        else { scalar_stack::effect(s.1.0, dead, locals, byte, imm)? };
+    Some((s.0, (values, dead)))
+}
+
+fn check(xs: &[u8], tys: &[Sig], indices: &[usize], locals: &[u8],
+         results: &[u8], start: usize) -> bool
+    ensures { result ≡ specs.check xs.now tys.now indices.now locals.now results.now start }
+{
+    let mut pos = start;
+    let mut s = (Vec::new(), (Vec::new(), false));
+    for &fuel in xs {
+        let (byte, imm, end) = match scalar_ops::read(xs, pos) {
+            None => return false,
+            Some(p) => p,
+        };
+        if byte == 11 && s.0.is_empty() {
+            return end == xs.len() && scalar_stack::finish(s.1.0, s.1.1, results);
+        }
+        s = match step(tys, indices, locals, results, s, byte, imm) {
+            None => return false,
+            Some(next) => next,
+        };
+        pos = end;
+    }
+    false
+}
+
+/// Check the complete body of function k. Supply scalar types and resolved
+/// function indices (including imports) from scalar_tables.
+pub fn validate(xs: &[u8], tys: &[(Vec<u8>, Vec<u8>)], indices: &[usize], k: usize) -> bool
+    ensures { result ≡ specs.validate xs.now tys.now indices.now k }
+{
+    if xs.len() > 7654321 { return false; }
+    let ty = match lookup(tys, indices, k) {
+        None => return false,
+        Some(t) => t,
+    };
+    match scalar_tables::locals(xs, ty.0.as_slice()) {
+        None => false,
+        Some((locals, start)) => check(xs, tys, indices, locals.as_slice(), ty.1.as_slice(), start),
+    }
+}

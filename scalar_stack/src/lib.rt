@@ -1,0 +1,117 @@
+// Copyright 2026 The wasmparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+#![total]
+
+fn pop(xs: Vec<u8>, dead: bool, want: u8) -> Option<(Vec<u8>, u8)>
+    ensures exact { result ≡ specs.pop xs dead want }
+    ensures compatible {
+        (r : _) → result ≡ Some r → (want ≡ 0) ⊎ (r.1 ≡ 0) ⊎ (want ≡ r.1)
+    }
+{
+    let mut stack = xs;
+    let got = match stack.pop() {
+        None => {
+            if dead { return Some((Vec::new(), 0)); }
+            return None;
+        }
+        Some(t) => t,
+    };
+    if want != 0 && got != 0 && want != got { return None; }
+    Some((stack, got))
+}
+
+/// Remove one value of the requested type. Zero accepts any value.
+pub fn remove(xs: Vec<u8>, dead: bool, want: u8) -> Option<Vec<u8>>
+    ensures { result ≡ specs.remove xs dead want }
+{ Some(pop(xs, dead, want)?.0) }
+
+fn consume(xs: Vec<u8>, dead: bool, sig: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.consume xs dead sig.now }
+{
+    let mut rest = xs;
+    let mut n = sig.len();
+    for &fuel in sig {
+        if n == 0 || n > sig.len() { return None; }
+        rest = remove(rest, dead, sig[n - 1])?;
+        n -= 1;
+    }
+    if n == 0 { Some(rest) } else { None }
+}
+
+/// Pop function parameters in reverse declaration order and push its results.
+pub fn apply(xs: Vec<u8>, dead: bool, params: &[u8], results: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.apply xs dead params.now results.now }
+{
+    let mut rest = consume(xs, dead, params)?;
+    rest.extend_from_slice(results);
+    Some(rest)
+}
+
+/// End of a function. No extra concrete operand may remain.
+pub fn finish(xs: Vec<u8>, dead: bool, results: &[u8]) -> bool
+    ensures { result ≡ specs.finish xs dead results.now }
+{
+    match consume(xs, dead, results) {
+        None => false,
+        Some(rest) => rest.is_empty(),
+    }
+}
+
+/// Match an empty or single-result label. Conditional branches restore its type.
+pub fn block(xs: Vec<u8>, dead: bool, ty: u8, restore: bool) -> Option<Vec<u8>>
+    ensures { result ≡ specs.block xs dead ty restore }
+{
+    if ty == 64 { return Some(xs); }
+    let mut rest = remove(xs, dead, ty)?;
+    if restore { rest.push(ty); }
+    Some(rest)
+}
+
+fn select(xs: Vec<u8>, dead: bool, ty: u8) -> Option<Vec<u8>>
+    ensures { result ≡ specs.select xs dead ty }
+{
+    let args = remove(xs, dead, 127)?;
+    let (one, a) = pop(args, dead, ty)?;
+    let first = if ty == 0 { a } else { ty };
+    let (two, b) = pop(one, dead, first)?;
+    let mut rest = two;
+    rest.push(if first == 0 { b } else { first });
+    Some(rest)
+}
+
+fn numeric(xs: Vec<u8>, dead: bool, byte: u8) -> Option<Vec<u8>>
+    ensures { result ≡ specs.numeric xs dead byte }
+{
+    let (arg, count, give) = scalar_ops::shape(byte)?;
+    let one = if count == 0 { xs } else { remove(xs, dead, arg)? };
+    let mut rest = if count == 2 { remove(one, dead, arg)? } else { one };
+    rest.push(give);
+    Some(rest)
+}
+
+fn local(xs: Vec<u8>, dead: bool, locals: &[u8], byte: u8, imm: usize) -> Option<Vec<u8>>
+    ensures { result ≡ specs.local xs dead locals.now byte imm }
+{
+    if imm >= locals.len() { return None; }
+    let ty = locals[imm];
+    let mut rest = if byte == 32 { xs } else { remove(xs, dead, ty)? };
+    if byte == 32 || byte == 34 { rest.push(ty); }
+    Some(rest)
+}
+
+/// Non-control instructions. Supply a scalar local table and a stack
+/// of type bytes, with zero for a polymorphic value in unreachable code.
+pub fn effect(xs: Vec<u8>, dead: bool, locals: &[u8], byte: u8, imm: u64) -> Option<Vec<u8>>
+    ensures { result ≡ specs.effect xs dead locals.now byte imm }
+{
+    if byte == 1 { return Some(xs); }
+    if byte == 26 { return remove(xs, dead, 0); }
+    if byte == 27 { return select(xs, dead, 0); }
+    if byte == 28 {
+        if imm < 124 || imm > 127 { return None; }
+        return select(xs, dead, imm as u8);
+    }
+    if byte >= 32 && byte <= 34 { return local(xs, dead, locals, byte, imm as usize); }
+    numeric(xs, dead, byte)
+}
